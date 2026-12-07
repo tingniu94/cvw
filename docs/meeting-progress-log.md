@@ -407,3 +407,11 @@ Problems & Solutions：run-001新TB IFUReqDelay階層誤寫，修正為ebufsmarb
 - 我量到四組各 13 個 Read INCR8、8 個 Write INCR8，其中 2 個 Eviction、6 個 CBO。每組 64 次實體 RAM Write、20,480 Bytes 完全一致。A/B 各退休 439 指令；未授權、重複及遺失的 Owner／Write Effect 均為零。
 - 00／10／01／11 的共同 ROI 為 1,647／1,166／1,519／1,038 Cycles，Stall Union 各為 1,124／643／996／515。Read 開啟時 Burst 8／11 Cycles、下游 91 次 Overlap；Write 開啟時 Burst 36／40 Cycles、64 筆 Write Response 全部同拍。跨 Burst 與 Write-to-Write Overlap 仍為零。
 - 四組真 CPU Hello、Dirty ELF、3H-1／1b／2b Directed 與真 Uncore Legacy／Write Fast Gate 通過。完整 F2b NOT_MET，`full_F2_acceptance_complete=false`，物理 STA Pending。技術紀錄、第一人稱 Meeting Summary 與波形見 `docs/ahb-dual-core-step3h-3.md`，原始證據在 `artifacts/ahb-lockstep-step3h/3h3-run-001/`。本輪停在 3H-3。
+
+## 2026-12-07 — Step 3H-4 Formal Performance Comparison
+
+- 我以 3G-3 共同 ROI 比較 Single／00／10／01／11，15 組均通過獨立 Replay。Single Hello CPU 與 AHB CSV 和原 Baseline 逐 Byte 相同。三個 Workload 各自凍結相同 ELF／Memory Image。
+- 我量到 Hello 11,588／12,768／11,702／12,768／11,702 Cycles，Read-heavy 584／1,984／689／1,984／689，Dirty Writeback 745／1,647／1,166／1,519／1,038。11 相對 Single 的 Overhead 各為 +0.98%／+17.98%／+39.33%。
+- 我用 32 條冷 Cache Line 驗證 Read-heavy 的完整資料及 Checksum 528。Dirty 五組均驗證 64 次實體 RAM Write 與 20,480 Bytes。Dirty 的 609 拍改善可重播為 13×37＋8×16。Hello Legacy→Optimized 多 23 筆 UART LSR Poll、69 條 Poll Loop 指令，UART 輸出完全一致。
+- 無 False Mismatch、未授權接受、重複接受、遺失 Response 或未授權 Write Side Effect。Write-to-Write／跨 Burst Dual Overlap 都為 0。完整 F2b NOT_MET，`full_F2_acceptance_complete=false`，實體 STA Pending。
+- 技術紀錄與 3H-0 至 3H-4 的完整第一人稱 Meeting Summary 見 `docs/ahb-dual-core-step3h-4.md`；九張 SVG、15 組 FST、CSV、JSON 及命令見 `artifacts/ahb-lockstep-step3h/3h4-run-001/`。本輪止於 3H-4。

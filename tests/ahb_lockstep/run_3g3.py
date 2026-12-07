@@ -10,14 +10,16 @@ from run_3g1 import ROOT, dump, execute, rtl_sources
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--dual-only', action='store_true')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--dual-only', action='store_true')
+    modes.add_argument('--single-only', action='store_true')
     parser.add_argument('--read-pipeline', action='store_true')
     parser.add_argument('--write-fast', action='store_true')
     parser.add_argument('--source-manifest', type=Path, help='Reuse an explicit manifest without querying Git')
     parser.add_argument('--dirty-elf', type=Path, help='Run a prepared dirty-writeback ELF after Hello')
     args = parser.parse_args()
-    if args.dirty_elf and not args.dual_only:
-        parser.error('--dirty-elf requires --dual-only')
+    if args.dirty_elf and not (args.dual_only or args.single_only):
+        parser.error('--dirty-elf requires --dual-only or --single-only')
     run = args.output.resolve()
     run.mkdir(parents=True, exist_ok=False)
     if args.source_manifest:
@@ -61,7 +63,7 @@ def main():
     symbols = [int(line.split()[0], 16) for line in text.splitlines() if len(line.split()) == 3 and line.split()[2] == 'tohost']
     assert len(symbols) == 1 and symbols[0]
     paths = [str(ROOT / name) for name in sources]
-    for mode in (['dual'] if args.dual_only else ['single', 'dual']):
+    for mode in (['dual'] if args.dual_only else ['single'] if args.single_only else ['single', 'dual']):
         defines = '+define+CVW_CPU_PERFORMANCE' + ('+CVW_DUAL_CORE' if mode == 'dual' else '')
         if mode == 'dual' and args.read_pipeline:
             defines += '+CVW_READ_PIPELINE'
@@ -89,7 +91,7 @@ def main():
             assert len(tohost) == 1
             dirty_runtime = run / 'dirty'
             (dirty_runtime / 'logs').mkdir(parents=True)
-            execute(run, 'dirty-simulation', [str(run / 'work-dual/Vtestbench'), '+TEST=hello_hello',
+            execute(run, 'dirty-simulation', [str(run / ('work-' + mode) / 'Vtestbench'), '+TEST=hello_hello',
                     '+ElfFile=' + str(elf), '+DUAL_TOHOST=' + tohost[0], '+DIRTY_TRACE',
                     '+PERFORMANCE_JSON=legacy-performance.json', '+AHB_MONITOR_LIMIT=0',
                     '+UART_LOG=1', '+UART_LOG_FILE=logs/uart.out'], dirty_runtime)

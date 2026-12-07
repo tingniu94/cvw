@@ -207,14 +207,17 @@ def replay_case(name, rows, memory, write_fast=False):
         stats['wait_cycles_by_owner'] = [
             beat['complete'] - beat['accept'] - 1 for beat in downstream
         ]
-        stats['boundaries'] = [
-            {'new_owner': beat['ordinal'], 'new_address': hex(beat['pins'][0]),
-             'new_accept': beat['accept'], 'old_complete': old['complete'],
-             'downstream_gap': beat['accept'] - old['complete'],
-             'upstream_gap': [upstream[s][beat['ordinal']]['accept'] -
-                              upstream[s][old['ordinal']]['complete'] for s in ('a', 'b')]}
-            for old, beat in zip(downstream, downstream[1:]) if beat['pins'][1] == 2
-        ]
+        stats['boundaries'] = []
+        for index in range(1, len(downstream)):
+            old, beat = downstream[index - 1], downstream[index]
+            if beat['pins'][1] == 2:
+                stats['boundaries'].append({
+                    'new_owner': beat['ordinal'], 'new_address': hex(beat['pins'][0]),
+                    'new_accept': beat['accept'], 'old_complete': old['complete'],
+                    'downstream_gap': beat['accept'] - old['complete'],
+                    'upstream_gap': [upstream[s][beat['ordinal']]['accept'] -
+                                     upstream[s][old['ordinal']]['complete'] for s in ('a', 'b')],
+                })
     if name in faults:
         detection = next(r for r in rows if flag(r, 'fault'))
         stats['fault'] = {

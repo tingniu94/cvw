@@ -22,12 +22,19 @@
       dut.C.lsu.bus.dcache.BeatCount,dut.C.lsu.bus.dcache.DCacheBusAck);
   always @(posedge clk) if(dirty_trace && !reset && g3_seen_reset && !g3_trace_done) begin
     `DIRTY_OBSERVE(core,0)
+`ifdef CVW_DUAL_CORE
     `DIRTY_OBSERVE(core_b,1)
     $fdisplay(controls_fd,"%0d,%h,%h,%h,%b,%b,%b",g3_cycle,dut.A_HPROT,dut.B_HPROT,HPROT,
       dut.A_HMASTLOCK,dut.B_HMASTLOCK,HMASTLOCK);
     if(dut.uncoregen.uncore.ram.ram.memwriteD)
       $fdisplay(physical_fd,"%0d,%0d,%h,%h,%h,%b",g3_cycle,dual_owner,
         dut.uncoregen.uncore.ram.ram.HADDRD,HWDATA,HWSTRB,dut.lockstep_guard.output_backend.write_fast_release);
+`else
+    $fdisplay(controls_fd,"%0d,0,0,%h,0,0,%b",g3_cycle,HPROT,HMASTLOCK);
+    if(dut.uncoregen.uncore.ram.ram.memwriteD)
+      $fdisplay(physical_fd,"%0d,-1,%h,%h,%h,0",g3_cycle,
+        dut.uncoregen.uncore.ram.ram.HADDRD,HWDATA,HWSTRB);
+`endif
   end
   `undef DIRTY_OBSERVE
   task automatic dirty_dump_ram;
