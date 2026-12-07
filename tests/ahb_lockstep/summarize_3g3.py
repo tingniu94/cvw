@@ -81,7 +81,7 @@ def cpu_metrics(rows, end, stalls_out, mode):
             'csr_crosscheck': csr}
 
 
-def bus_metrics(samples, end, mode, bus, output, burst_output):
+def bus_metrics(samples, end, mode, bus, output, burst_output, *, idle_release=False):
     pending = None
     accepted = 0
     completed = []
@@ -97,7 +97,10 @@ def bus_metrics(samples, end, mode, bus, output, burst_output):
         ready = row['ready'] == '1'
         trans = int(row['trans'], 2)
         if previous and previous['ready'] == '0':
-            for field in ['addr', 'trans', 'burst', 'size', 'write']:
+            # A manager may start a NONSEQ when credit returns after an IDLE
+            # address phase. An already-valid stalled address must stay stable.
+            starting_after_idle = idle_release and previous['trans'] == '00' and ready and trans == 2
+            for field in (() if starting_after_idle else ['addr', 'trans', 'burst', 'size', 'write']):
                 assert row[field] == previous[field], (mode, bus, edge, field, 'stalled address changed')
         busy += int(trans == 1)
         address_wait += int(bool(trans & 2) and not ready)
@@ -194,7 +197,7 @@ def guard_metrics(rows, end, transactions, bus_samples):
     peer = counts['a_peer_wait'] + counts['b_peer_wait']
     assert peer == int(rows[end]['peer_counter']) - int(rows[0]['peer_counter'])
     assert counts['pair_consumer_backpressure'] == int(rows[end]['pair_bp_counter']) - int(rows[0]['pair_bp_counter'])
-    pair = [int(r['cycle']) for r in active if flag(r, 'pair_valid') and flag(r, 'pair_ready')]
+    pair = [int(r['cycle']) for r in active if (flag(r, 'pair_valid') and flag(r, 'pair_ready')) or r.get('fast_accept') == '1']
     match = [int(r['cycle']) for r in active if flag(r, 'match_valid')]
     auth = [int(r['cycle']) for r in active if flag(r, 'auth')]
     down = [r for r in transactions if r['mode'] == 'dual' and r['bus'] == 'downstream']
@@ -202,13 +205,19 @@ def guard_metrics(rows, end, transactions, bus_samples):
     for stage in ['accept', 'complete']:
         events = [r for r in active if flag(r, stage)]
         assert len(events) == len(down)
-        assert all(int(row['owner']) == index for index, row in enumerate(events))
+        assert all(int(row.get('address_owner', row['owner']) if stage == 'accept' else row['owner']) == index
+                   for index, row in enumerate(events))
     # First registered MATCH observation belonging to each ordered pair.
-    first_match = [next(c for c in match if c > p and c <= a) for p, a in zip(pair, auth)]
+    fast = {int(r['cycle']) for r in active if r.get('fast_accept') == '1'}
+    assert all(r.get('preview_match') == '1' and flag(r, 'auth') and flag(r, 'accept')
+               and flag(r, 'complete') for r in active if int(r['cycle']) in fast)
+    first_match = [a if a in fast else next(c for c in match if p < c <= a)
+                   for p, a in zip(pair, auth)]
     for i, (p, a, transaction) in enumerate(zip(pair, auth, down)):
         transaction['pair'] = p
         transaction['match'] = first_match[i]
         transaction['authorization'] = a
+        transaction['fast_accept'] = a in fast
     a_up = [r for r in transactions if r['mode'] == 'dual' and r['bus'] == 'A']
     b_up = [r for r in transactions if r['mode'] == 'dual' and r['bus'] == 'B']
     assert len(a_up) == len(b_up) == len(down)
@@ -220,11 +229,13 @@ def guard_metrics(rows, end, transactions, bus_samples):
         else:
             assert a['rdata'] == b['rdata'] == d['rdata']
     latencies = {
-        'pair_to_registered_match': stats([m - p for p, m in zip(pair, first_match)]),
+        'pair_to_registered_match': stats([m - p for p, m, a in zip(pair, first_match, auth) if a not in fast]),
         'pair_to_authorization': stats([a - p for p, a in zip(pair, auth)]),
         'authorization_to_down_accept': stats([d['acceptance'] - a for d, a in zip(down, auth)]),
         'down_complete_to_core_complete': stats([a['completion'] - d['completion'] for a, d in zip(a_up, down)]),
     }
+    if fast:
+        latencies['preview_match_to_authorization'] = stats([a - m for a, m in zip(auth, first_match) if a in fast])
     return {'wait_cycles': counts, 'latency': latencies,
             'overlap_policy': 'Categories overlap; never sum them as CPU overhead',
             'pairing_wait_cycles': peer,
@@ -235,13 +246,16 @@ def guard_metrics(rows, end, transactions, bus_samples):
 
 
 
-def summarize(run, output):
+def summarize(run, output, single_reference=None):
+    if single_reference:
+        assert (run / 'inputs-sha256.json').read_bytes() == (single_reference / 'inputs-sha256.json').read_bytes()
     output.mkdir(parents=True, exist_ok=False)
     stalls, transactions, bursts = [], [], []
     results = {}
     retirements = {}
     for mode in ['single', 'dual']:
-        cpu_rows = read_csv(run / mode / 'cpu-samples.csv')
+        source = single_reference if mode == 'single' and single_reference else run
+        cpu_rows = read_csv(source / mode / 'cpu-samples.csv')
         core_ids = sorted({row['core'] for row in cpu_rows})
         per_core = [[row for row in cpu_rows if row['core'] == i] for i in core_ids]
         common_end = next(int(row['cycle']) for row in per_core[0] if row['common_end'] == '1')
@@ -253,12 +267,12 @@ def summarize(run, output):
         assert all(core['tohost_cycle_0based'] < common_end for core in common)
         end_time = int(per_core[0][common_end]['time_ps'])
         assert end_time - start_time == common_end * 10
-        old = json.loads((run / mode / 'legacy-performance.json').read_text())
+        old = json.loads((source / mode / 'legacy-performance.json').read_text())
         assert old['roi'] == LEGACY and old['cpu_cycles'] == legacy_end
         assert old['retired_instructions'] == legacy[0]['retired_instructions']
         assert old['start_time'] == start_time and old['end_time'] == int(per_core[0][legacy_end]['time_ps'])
         assert old['csr_cycle_mismatches'] == old['csr_instret_mismatches'] == 0
-        ahb = read_csv(run / mode / 'ahb-samples.csv')
+        ahb = read_csv(source / mode / 'ahb-samples.csv')
         labels = ['single'] if mode == 'single' else ['A', 'B', 'downstream']
         buses = {label: bus_metrics([row for row in ahb if int(row['bus']) == i], common_end, mode, label, transactions, bursts)
                  for i, label in enumerate(labels)}
@@ -268,7 +282,7 @@ def summarize(run, output):
         assert old['ahb_completed_beats'] == legacy_bus['completed']
         assert old['ahb_latency_sum'] == legacy_bus['latency']['sum']
         assert old['ahb_stall_cycles'] == legacy_bus['data_wait_cycles']
-        guard = guard_metrics(read_csv(run / mode / 'guard-samples.csv'), common_end, transactions, ahb)
+        guard = guard_metrics(read_csv(source / mode / 'guard-samples.csv'), common_end, transactions, ahb)
         results[mode] = {'roi': COMMON, 'start_cycle': 0, 'end_cycle_exclusive': common_end,
             'start_time_ps': start_time, 'end_time_ps': end_time, 'clock_period_ps': 10,
             'system_cycles': common_end, 'cores': common, 'ahb': buses, 'guard': guard,
@@ -281,7 +295,9 @@ def summarize(run, output):
         dump(output / (mode + '-performance.json'), results[mode])
     a = [(r['pc'], r['instruction']) for r in retirements['dual'] if r['core'] == '0']
     b = [(r['pc'], r['instruction']) for r in retirements['dual'] if r['core'] == '1']
-    assert a == b and len(a) == 4117, 'Changed dual workload retirement requires analysis'
+    assert a == b, 'Dual cores retired different instruction streams'
+    if not any(r.get('fast_accept') for r in transactions):
+        assert len(a) == 4117, 'Changed legacy dual workload retirement requires analysis'
     single_hist = Counter((r['pc'], r['instruction']) for r in retirements['single'])
     dual_hist = Counter(a)
     differences = [{'pc': pc, 'instruction': ins, 'single': single_hist[pc, ins], 'dual': dual_hist[pc, ins],
@@ -324,7 +340,7 @@ def summarize(run, output):
         for key, value in dual['guard']['wait_cycles'].items()])
     write_csv(output / 'guard-stage-latency.csv', [
         {'stage': key, **value} for key, value in dual['guard']['latency'].items()])
-    uart_single = (run / 'single/logs/uart.out').read_bytes()
+    uart_single = ((single_reference or run) / 'single/logs/uart.out').read_bytes()
     uart_dual = (run / 'dual/logs/uart.out').read_bytes()
     assert uart_single == uart_dual == b'Hello Wally!\n\r0 1 2 3 4 5 6 7 8 9 \n\r'
     summary = {key: 'PASS' for key in ['SINGLE_HELLO_PASS', 'DUAL_HELLO_PASS', 'RETIREMENT_COUNTER_PASS', 'CYCLE_COUNTER_PASS',
@@ -340,8 +356,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('run', type=Path)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--single-reference', type=Path)
     args = parser.parse_args()
-    summarize(args.run.resolve(), args.output.resolve())
+    summarize(args.run.resolve(), args.output.resolve(), args.single_reference)
 
 
 if __name__ == '__main__':

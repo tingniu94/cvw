@@ -19,7 +19,7 @@
   integer dual_authorized=0,dual_accepted=0,dual_completed=0,dual_up_completed[2];
   integer dual_ram_writes=0,dual_uart_writes=0,dual_chars=0,dual_busy=0,dual_wait=0;
   integer dual_pending_seq=-1,dual_last_authorized=-1,dual_last_completed=-1;
-  bit dual_data_owned=0;
+  bit dual_data_owned=0,dual_data_write=0;
   integer dual_burst_left=0;
   logic [P.PA_BITS-1:0] dual_expected_addr;
   initial begin
@@ -69,30 +69,31 @@
       if(dut.A_HREADY&&dut.A_HTRANS[1]) begin dual_seq[0]++;if(!dut.A_HPROT[0]&&!dut.A_HWRITE) dual_fetch[0]++;end
       if(dut.B_HREADY&&dut.B_HTRANS[1]) begin dual_seq[1]++;if(!dut.B_HPROT[0]&&!dut.B_HWRITE) dual_fetch[1]++;end
       $fdisplay(dual_bus_fd,"%0d,%b,%b,%b,%b,%b,%b,%b,%b,%b,%0d,%h,%b,%0d,%0d,%b,%h,%h,%h,%b",dual_cycle,dut.A_HREADY&&dut.A_HTRANS[1],dut.B_HREADY&&dut.B_HTRANS[1],dut.A_complete,dut.B_complete,dut.pair_valid&&dut.pair_ready,dut.match_valid&&dut.match_ready,dual_auth,dual_accept,dual_complete,dual_owner,HADDR,HWRITE,HSIZE,HBURST,HTRANS,HWDATA,HWSTRB,dut.HRDATA,dut.HRESP);
+      if(dut.uncoregen.uncore.ram.ram.memwriteD) begin dual_require(dual_complete&&dual_data_write,"unowned_ram_write");dual_ram_writes++;end
+      if(!dut.uncoregen.uncore.uartgen.uart.MEMWb) begin
+        dual_require(dual_complete&&dual_data_write,"unowned_uart_write");dual_uart_writes++;
+        if(dut.uncoregen.uncore.uartgen.uart.uartPC.A==0&&!dut.uncoregen.uncore.uartgen.uart.uartPC.DLAB) dual_chars++;
+        $fdisplay(dual_uart_fd,"%0d,%0d,%h,%h,%b",dual_cycle,dual_owner,HADDR,dut.uncoregen.uncore.uartgen.uart.Din,dut.uncoregen.uncore.uartgen.uart.uartPC.A==0&&!dut.uncoregen.uncore.uartgen.uart.uartPC.DLAB);
+      end
+      if(dual_complete) begin
+        dual_require(dual_data_owned&&dual_owner==32'(dual_pending_seq)&&!dut.HRESP,"data_owner");dual_completed++;dual_last_completed=dual_pending_seq;dual_data_owned=0;
+      end
       if(dual_auth) begin
-        dual_require(dut.match_valid&&dut.match_ready,"authorization_without_match");dual_authorized++;dual_last_authorized=dual_authorized-1;
+        dual_require((dut.match_valid&&dut.match_ready)||
+          (dut.lockstep_guard.fast_accept&&dut.lockstep_guard.preview_match),"authorization_without_match");dual_authorized++;dual_last_authorized=dual_authorized-1;
       end
       if(dual_accept) begin
-        dual_require(!dual_data_owned&&dual_authorized==dual_accepted+1&&dual_owner==32'(dual_accepted),"address_owner");
-        dual_accepted++;dual_data_owned=1;dual_pending_seq=int'(dual_owner);
+        dual_require(!dual_data_owned&&dual_authorized==dual_accepted+1&&(dut.lockstep_guard.fast_accept ? dut.lockstep_guard.pair_seq : dual_owner)==32'(dual_accepted),"address_owner");
+        dual_pending_seq=dual_accepted;dual_accepted++;dual_data_owned=1;dual_data_write=HWRITE;
         if(HBURST==5) begin
           if(HTRANS==2) begin dual_require(dual_burst_left==0,"early_nonseq");dual_burst_left=8;dual_expected_addr=HADDR;end
           dual_require(dual_burst_left>0&&HADDR==dual_expected_addr&&HTRANS==(dual_burst_left==8?2'b10:2'b11),"burst_sequence");
           dual_burst_left--;dual_expected_addr+=P.PA_BITS'(8);
         end else dual_require(HBURST==0&&HTRANS==2&&dual_burst_left==0,"single_shape");
       end
-      if(dual_complete) begin
-        dual_require(dual_data_owned&&dual_owner==32'(dual_pending_seq)&&!dut.HRESP,"data_owner");dual_completed++;dual_last_completed=dual_pending_seq;dual_data_owned=0;
-      end
       if(dut.A_complete) dual_up_completed[0]++;
       if(dut.B_complete) dual_up_completed[1]++;
       dual_require(dut.A_complete==dut.B_complete&&dut.A_rsp_capture==dut.B_rsp_capture,"response_barrier");
-      if(dut.uncoregen.uncore.ram.ram.memwriteD) begin dual_require(dual_complete&&HWRITE,"unowned_ram_write");dual_ram_writes++;end
-      if(!dut.uncoregen.uncore.uartgen.uart.MEMWb) begin
-        dual_require(dual_complete&&HWRITE,"unowned_uart_write");dual_uart_writes++;
-        if(dut.uncoregen.uncore.uartgen.uart.uartPC.A==0&&!dut.uncoregen.uncore.uartgen.uart.uartPC.DLAB) dual_chars++;
-        $fdisplay(dual_uart_fd,"%0d,%0d,%h,%h,%b",dual_cycle,dual_owner,HADDR,dut.uncoregen.uncore.uartgen.uart.Din,dut.uncoregen.uncore.uartgen.uart.uartPC.A==0&&!dut.uncoregen.uncore.uartgen.uart.uartPC.DLAB);
-      end
       if(HTRANS==1) dual_busy++;
       if(dut.data_phase&&!HREADY) dual_wait++;
       if(dual_done[0]&&dual_done[1]&&!dut.A_pending_valid&&!dut.B_pending_valid&&!dual_data_owned&&dual_authorized==dual_completed) begin

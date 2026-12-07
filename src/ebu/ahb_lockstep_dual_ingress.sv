@@ -9,6 +9,8 @@ module ahb_lockstep_dual_ingress #(
   parameter integer SEQ_WIDTH = 32
 )(
   input logic HCLK, HRESETn,
+  input logic fast_release, fast_claim,
+  output logic [SEQ_WIDTH-1:0] a_next_seq,b_next_seq,a_req_seq,b_req_seq,
   input logic [ADDR_WIDTH-1:0] A_HADDR,
   input logic [DATA_WIDTH-1:0] A_HWDATA,
   input logic [STRB_WIDTH-1:0] A_HWSTRB,
@@ -70,7 +72,6 @@ module ahb_lockstep_dual_ingress #(
   logic [REQ_WIDTH-1:0] pair_a_payload, pair_b_payload;
   assign {pair_a_seq,pair_a_addr,pair_a_write,pair_a_size,pair_a_burst,pair_a_prot,pair_a_trans,pair_a_lock,pair_a_wdata,pair_a_wstrb} = pair_a_payload;
   assign {pair_b_seq,pair_b_addr,pair_b_write,pair_b_size,pair_b_burst,pair_b_prot,pair_b_trans,pair_b_lock,pair_b_wdata,pair_b_wstrb} = pair_b_payload;
-  logic [SEQ_WIDTH-1:0] a_req_seq;
   logic [ADDR_WIDTH-1:0] a_req_addr;
   logic a_req_write;
   logic [2:0] a_req_size;
@@ -97,7 +98,7 @@ module ahb_lockstep_dual_ingress #(
     .HREADY(A_HREADY),
     .HRESP(A_HRESP),
     .pending_valid(A_pending_valid), .req_valid(A_req_valid), .req_ready(a_req_ready),
-    .req_seq(a_req_seq),
+    .req_seq(a_req_seq), .next_seq(a_next_seq), .fast_release, .fast_claim,
     .req_addr(a_req_addr),
     .req_write(a_req_write),
     .req_size(a_req_size),
@@ -110,7 +111,6 @@ module ahb_lockstep_dual_ingress #(
     .rsp_valid(A_rsp_valid), .rsp_ready(A_rsp_ready),
     .rsp_rdata(A_rsp_rdata), .rsp_resp(A_rsp_resp)
   );
-  logic [SEQ_WIDTH-1:0] b_req_seq;
   logic [ADDR_WIDTH-1:0] b_req_addr;
   logic b_req_write;
   logic [2:0] b_req_size;
@@ -137,7 +137,7 @@ module ahb_lockstep_dual_ingress #(
     .HREADY(B_HREADY),
     .HRESP(B_HRESP),
     .pending_valid(B_pending_valid), .req_valid(B_req_valid), .req_ready(b_req_ready),
-    .req_seq(b_req_seq),
+    .req_seq(b_req_seq), .next_seq(b_next_seq), .fast_release, .fast_claim,
     .req_addr(b_req_addr),
     .req_write(b_req_write),
     .req_size(b_req_size),
@@ -153,7 +153,7 @@ module ahb_lockstep_dual_ingress #(
   ahb_lockstep_pair #(.REQ_WIDTH(REQ_WIDTH), .SEQ_WIDTH(SEQ_WIDTH)) alignment (
     .HCLK, .HRESETn, .a_req_valid(A_req_valid), .b_req_valid(B_req_valid),
     .a_req_ready, .b_req_ready, .a_req_payload, .b_req_payload,
-    .pair_valid, .pair_ready, .pair_a_payload, .pair_b_payload, .pair_seq,
+    .fast_claim, .pair_valid, .pair_ready, .pair_a_payload, .pair_b_payload, .pair_seq,
     .paired_requests, .pairing_wait_cycles, .a_peer_wait_cycles, .b_peer_wait_cycles,
     .pair_backpressure_cycles
   );

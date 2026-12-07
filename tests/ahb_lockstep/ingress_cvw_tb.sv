@@ -22,7 +22,7 @@ module ingress_cvw_tb;
   logic rsp_valid, rsp_ready;
   logic [63:0] rsp_rdata;
   logic rsp_resp = 0;
-  ahb_lockstep_ingress dut(.*);
+  ahb_lockstep_ingress dut(.fast_release(1'b0),.fast_claim(1'b0),.next_seq(),.*);
 
   logic [1:0] source_rw = 0;
   logic [55:0] source_addr = 56'h80000000;

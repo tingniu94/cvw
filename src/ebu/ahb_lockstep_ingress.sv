@@ -36,19 +36,20 @@ module ahb_lockstep_ingress #(
   input  logic                      rsp_valid,
   output logic                      rsp_ready,
   input  logic [DATA_WIDTH-1:0]     rsp_rdata,
-  input  logic                      rsp_resp
+  input  logic                      rsp_resp,
+  input  logic                      fast_release, fast_claim,
+  output logic [SEQ_WIDTH-1:0]      next_seq
 );
   typedef enum logic [2:0] {
     EMPTY, CAPTURE_DATA, OFFER, WAIT_RESPONSE, RELEASE_OK, ERROR_1, ERROR_2
   } state_t;
   state_t state;
-  logic [SEQ_WIDTH-1:0] next_seq;
   logic [DATA_WIDTH-1:0] rsp_data_q;
 
   assign HREADY = HRESETn &&
-                  ((state == EMPTY) || (state == RELEASE_OK) || (state == ERROR_2));
+                  ((state == EMPTY) || (state == RELEASE_OK) || (state == ERROR_2) || fast_release);
   assign HRESP = HRESETn && ((state == ERROR_1) || (state == ERROR_2));
-  assign HRDATA = rsp_data_q;
+  assign HRDATA = fast_release ? rsp_rdata : rsp_data_q;
   assign pending_valid = HRESETn && (state != EMPTY);
   assign req_valid = HRESETn && (state == OFFER);
   assign rsp_ready = HRESETn && (state == WAIT_RESPONSE);
@@ -69,8 +70,7 @@ module ahb_lockstep_ingress #(
       req_wstrb <= '0;
       rsp_data_q <= '0;
     end else begin
-      case (state)
-        EMPTY, RELEASE_OK, ERROR_2: begin
+      if (HREADY) begin
           // On a release edge the OLD data phase completes while a NEXT
           // address may be accepted. Do not discard that pipelined address.
           if (HTRANS[1]) begin
@@ -85,9 +85,9 @@ module ahb_lockstep_ingress #(
             next_seq <= next_seq + 1'b1;
             req_wdata <= '0;
             req_wstrb <= '0;
-            state <= HWRITE ? CAPTURE_DATA : OFFER;
+            state <= fast_claim ? WAIT_RESPONSE : HWRITE ? CAPTURE_DATA : OFFER;
           end else state <= EMPTY;
-        end
+      end else case (state)
         CAPTURE_DATA: begin
           // The preceding write address was accepted. Capture its stalled
           // data exactly once, regardless of CURRENT HWRITE or HTRANS.

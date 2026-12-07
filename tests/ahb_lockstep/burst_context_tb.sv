@@ -27,6 +27,7 @@ module burst_context_tb;
   localparam integer STEP=DW/8;
   always #5 clk=~clk;
   ahb_lockstep_burst_context #(.ADDR_WIDTH(AW),.DATA_WIDTH(DW),.ENABLE_INCR8(ENABLE)) dut(
+    .fast_accept(1'b0),.continuation_legal(),
     .HCLK(clk),.HRESETn(resetn),.cmd_valid(valid),.consumer_ready(credit),
     .cmd_ready(ready),.authorized(auth),.rejected(reject),.cmd_addr(addr),
     .cmd_write(wr),.cmd_lock(lock),.cmd_size(size),.cmd_burst(burst),

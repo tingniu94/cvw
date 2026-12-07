@@ -697,7 +697,18 @@ module testbench;
   logic [31:0] dual_owner;
   logic dual_auth, dual_accept, dual_complete;
   logic [63:0] dual_peer, dual_a_peer, dual_b_peer, dual_backpressure, dual_pairs;
-  wallylockstepsoc #(P) dut(
+`ifdef CVW_READ_PIPELINE
+  localparam bit TB_READ_PIPELINE=1;
+`else
+  localparam bit TB_READ_PIPELINE=0;
+`endif
+`ifdef CVW_WRITE_FAST_RESPONSE
+  localparam bit TB_WRITE_FAST_RESPONSE=1;
+`else
+  localparam bit TB_WRITE_FAST_RESPONSE=0;
+`endif
+  wallylockstepsoc #(.P(P), .ENABLE_READ_PIPELINE(TB_READ_PIPELINE),
+                    .ENABLE_WRITE_FAST_RESPONSE(TB_WRITE_FAST_RESPONSE)) dut(
     .fault_valid(dual_fault),.compare_fault_reason(dual_compare_reason),.gate_fault(dual_gate_reason),
     .owner_seq(dual_owner),.authorized_dispatch(dual_auth),.down_accept(dual_accept),.down_complete(dual_complete),
     .pairing_wait_cycles(dual_peer),.a_peer_wait_cycles(dual_a_peer),.b_peer_wait_cycles(dual_b_peer),

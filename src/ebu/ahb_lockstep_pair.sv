@@ -5,7 +5,7 @@ module ahb_lockstep_pair #(
   parameter integer REQ_WIDTH = 174,
   parameter integer SEQ_WIDTH = 32
 )(
-  input  logic HCLK, HRESETn,
+  input  logic HCLK, HRESETn, fast_claim,
   input  logic a_req_valid, b_req_valid,
   output logic a_req_ready, b_req_ready,
   input  logic [REQ_WIDTH-1:0] a_req_payload, b_req_payload,
@@ -45,7 +45,7 @@ module ahb_lockstep_pair #(
       end
       if (pair_valid && !pair_ready)
         pair_backpressure_cycles <= pair_backpressure_cycles + 64'd1;
-      if (pair_valid && pair_ready) begin
+      if ((pair_valid && pair_ready) || fast_claim) begin
         pair_seq <= pair_seq + 1'b1;
         paired_requests <= paired_requests + 64'd1;
       end

@@ -16,7 +16,10 @@ module output_fork_tb;
   logic A_complete=0,B_complete=0;
   logic [2:0] gate_fault;
   logic authorized_dispatch,policy_reject,down_accept,down_complete,address_phase,data_phase,response_pending;
-  ahb_lockstep_output #(.SEQ_WIDTH(8)) dut(.*);
+  ahb_lockstep_output #(.SEQ_WIDTH(8)) dut(
+    .preview_match(1'b0),.fast_response_ready(1'b0),.preview_addr('0),
+    .preview_seq('0),.preview_write(1'b0),.preview_lock(1'b0),.preview_size('0),
+    .preview_burst('0),.preview_trans('0),.preview_prot('0),.fast_release(),.fast_accept(),.*);
   integer a_responses=0,b_responses=0;
   always @(posedge HCLK) if(HRESETn) begin
     if(A_rsp_valid&&A_rsp_ready) a_responses++;

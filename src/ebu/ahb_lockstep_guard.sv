@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
-// Synthetic/standalone Step 3E top, not connected to the SoC.
+// Dual AHB manager comparison and shared Uncore dispatch.
 module ahb_lockstep_guard #(
   parameter integer ADDR_WIDTH=56,DATA_WIDTH=64,
   parameter integer STRB_WIDTH=DATA_WIDTH/8,SEQ_WIDTH=32,
-  parameter bit ENABLE_INCR8=0
+  parameter bit ENABLE_INCR8=0, ENABLE_READ_PIPELINE=0, ENABLE_WRITE_FAST_RESPONSE=0,
+  parameter logic [ADDR_WIDTH-1:0] RAM_BASE='0, RAM_MASK='0
 )(
   input logic HCLK, HRESETn,
   input logic [ADDR_WIDTH-1:0] A_HADDR,
@@ -61,7 +62,26 @@ module ahb_lockstep_guard #(
   logic [SEQ_WIDTH-1:0] pair_seq,result_seq;
   logic raw_pair_ready,cmp_fault;
   logic A_rsp_valid,B_rsp_valid,A_rsp_ready,B_rsp_ready,rsp_resp;
-  logic [DATA_WIDTH-1:0] rsp_rdata;
+  logic [DATA_WIDTH-1:0] rsp_rdata, saved_rsp_rdata;
+  logic fast_release,fast_accept,fast_response_ready,preview_match;
+  logic [SEQ_WIDTH-1:0] a_next_seq,b_next_seq,a_req_seq,b_req_seq;
+
+  assign fast_response_ready=A_rsp_ready && B_rsp_ready &&
+    a_req_seq==owner_seq && b_req_seq==owner_seq;
+  // Reads have no write payload. Capture any non-bypassed upstream address
+  // normally so the registered comparator preserves exact fault reasons.
+  assign preview_match=ENABLE_READ_PIPELINE && A_HTRANS[1] && B_HTRANS[1] &&
+    a_next_seq==pair_seq && b_next_seq==pair_seq && !A_HWRITE &&
+    {A_HADDR,A_HWRITE,A_HSIZE,A_HBURST,A_HPROT,A_HTRANS,A_HMASTLOCK} ==
+    {B_HADDR,B_HWRITE,B_HSIZE,B_HBURST,B_HPROT,B_HTRANS,B_HMASTLOCK};
+  assign rsp_rdata=fast_release ? M_HRDATA : saved_rsp_rdata;
+
+  if(ENABLE_READ_PIPELINE || ENABLE_WRITE_FAST_RESPONSE) begin : credit_checks
+    assert property (@(posedge HCLK) disable iff(!HRESETn)
+      fast_release |-> A_complete && B_complete && down_complete && !M_HRESP);
+    assert property (@(posedge HCLK) disable iff(!HRESETn)
+      fast_accept |-> A_HREADY && B_HREADY && !fault_valid && !pair_valid);
+  end
   assign fault_valid=cmp_fault||(gate_fault!=0);
   assign pair_ready=raw_pair_ready&&!fault_valid;
   assign A_complete=HRESETn&&A_pending_valid&&A_HREADY;
@@ -70,7 +90,8 @@ module ahb_lockstep_guard #(
   assign B_rsp_capture=B_rsp_valid&&B_rsp_ready;
   ahb_lockstep_dual_ingress #(.ADDR_WIDTH(ADDR_WIDTH),.DATA_WIDTH(DATA_WIDTH),
     .STRB_WIDTH(STRB_WIDTH),.SEQ_WIDTH(SEQ_WIDTH)) ingress_pair(
-    .HCLK,.HRESETn,
+    .HCLK,.HRESETn,.fast_release,.fast_claim(fast_accept),
+    .a_next_seq,.b_next_seq,.a_req_seq,.b_req_seq,
     .A_HADDR,
     .A_HWDATA,
     .A_HWSTRB,
@@ -176,8 +197,14 @@ module ahb_lockstep_guard #(
     .fault_reason(compare_fault_reason),.result_seq
   );
   ahb_lockstep_output #(.ADDR_WIDTH(ADDR_WIDTH),.DATA_WIDTH(DATA_WIDTH),
-    .STRB_WIDTH(STRB_WIDTH),.SEQ_WIDTH(SEQ_WIDTH),.ENABLE_INCR8(ENABLE_INCR8)) output_backend(
+    .STRB_WIDTH(STRB_WIDTH),.SEQ_WIDTH(SEQ_WIDTH),.ENABLE_INCR8(ENABLE_INCR8),
+    .ENABLE_READ_PIPELINE(ENABLE_READ_PIPELINE),.ENABLE_WRITE_FAST_RESPONSE(ENABLE_WRITE_FAST_RESPONSE),
+    .RAM_BASE(RAM_BASE),.RAM_MASK(RAM_MASK)) output_backend(
     .HCLK,.HRESETn,.inhibit(cmp_fault),.match_valid,.match_ready,.match_seq(result_seq),
+    .fast_release,.fast_accept,.fast_response_ready,.preview_match,
+    .preview_seq(pair_seq),.preview_addr(A_HADDR),.preview_write(A_HWRITE),
+    .preview_lock(A_HMASTLOCK),.preview_size(A_HSIZE),.preview_burst(A_HBURST),
+    .preview_trans(A_HTRANS),.preview_prot(A_HPROT),
     .cmd_addr(saved_a.addr),
     .cmd_write(saved_a.write),
     .cmd_lock(saved_a.lock),
@@ -189,7 +216,7 @@ module ahb_lockstep_guard #(
     .cmd_wstrb(saved_a.wstrb),
     .M_HADDR,.M_HWDATA,.M_HWSTRB,.M_HWRITE,.M_HMASTLOCK,
     .M_HSIZE,.M_HBURST,.M_HPROT,.M_HTRANS,.M_HRDATA,.M_HREADY,.M_HRESP,
-    .A_rsp_valid,.B_rsp_valid,.A_rsp_ready,.B_rsp_ready,.rsp_rdata,.rsp_resp,
+    .A_rsp_valid,.B_rsp_valid,.A_rsp_ready,.B_rsp_ready,.rsp_rdata(saved_rsp_rdata),.rsp_resp,
     .A_complete,.B_complete,.owner_seq,.gate_fault,
     .authorized_dispatch,.policy_reject,.down_accept,.down_complete,
     .address_phase,.data_phase,.response_pending

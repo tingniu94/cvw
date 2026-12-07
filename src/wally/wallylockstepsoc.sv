@@ -27,7 +27,7 @@
 // and limitations under the License.
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
-module wallylockstepsoc import cvw::*; #(parameter cvw_t P)  (
+module wallylockstepsoc import cvw::*; #(parameter cvw_t P, parameter bit ENABLE_READ_PIPELINE=0, ENABLE_WRITE_FAST_RESPONSE=0)  (
   input  logic                clk,
   input  logic                reset_ext,        // external asynchronous reset pin
   output logic                reset,            // reset synchronized to clk to prevent races on release
@@ -128,7 +128,9 @@ module wallylockstepsoc import cvw::*; #(parameter cvw_t P)  (
     .HWRITE(B_HWRITE), .HSIZE(B_HSIZE), .HBURST(B_HBURST),
     .HPROT(B_HPROT), .HTRANS(B_HTRANS), .HMASTLOCK(B_HMASTLOCK));
   ahb_lockstep_guard #(.ADDR_WIDTH(P.PA_BITS), .DATA_WIDTH(P.AHBW),
-    .STRB_WIDTH(P.XLEN/8), .SEQ_WIDTH(32), .ENABLE_INCR8(1)) lockstep_guard (
+    .STRB_WIDTH(P.XLEN/8), .SEQ_WIDTH(32), .ENABLE_INCR8(1), .ENABLE_READ_PIPELINE(ENABLE_READ_PIPELINE),
+    .ENABLE_WRITE_FAST_RESPONSE(ENABLE_WRITE_FAST_RESPONSE && P.UNCORE_RAM_SUPPORTED),
+    .RAM_BASE(P.PA_BITS'(P.UNCORE_RAM_BASE)), .RAM_MASK(P.PA_BITS'(P.UNCORE_RAM_RANGE))) lockstep_guard (
     .HCLK, .HRESETn,
     .A_HADDR, .A_HWDATA, .A_HWSTRB, .A_HWRITE, .A_HSIZE, .A_HBURST,
     .A_HPROT, .A_HTRANS, .A_HMASTLOCK, .A_HRDATA, .A_HREADY, .A_HRESP,

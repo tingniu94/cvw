@@ -14,6 +14,7 @@ def dump(path, value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__); parser.add_argument('run', type=Path); parser.add_argument('--output', type=Path)
+    parser.add_argument('--write-fast', action='store_true')
     args = parser.parse_args(); run = args.run.resolve(); gate = run / 'gate'
     output = args.output.resolve() if args.output else run / 'verification'
     output.mkdir(parents=True, exist_ok=False)
@@ -21,6 +22,7 @@ def main():
         events = {int(row['time_ps']): row for row in csv.DictReader(stream)}
     wanted = ['addr', 'wd', 'strb', 'wr', 'lock', 'size', 'burst', 'prot', 'trans', 'rd', 'resp', 'ready']
     wanted = [f'uncore_gate_tb.{name}[{side}]' for name in wanted for side in range(2)] + [
+        'uncore_gate_tb.M_HREADY', 'uncore_gate_tb.M_HTRANS', 'uncore_gate_tb.M_HRESP',
         'uncore_gate_tb.actual_uncore.ram.ram.memwriteD', 'uncore_gate_tb.actual_uncore.ram.ram.HADDRD',
         'uncore_gate_tb.actual_uncore.uartgen.uart.MEMWb', 'uncore_gate_tb.actual_uncore.uartgen.uart.Din',
         'uncore_gate_tb.actual_uncore.uartgen.uart.uartPC.DLAB'] + ['uncore_gate_tb.actual_uncore.' + name for name in ['PSEL', 'PENABLE', 'PWRITE', 'PADDR', 'PWDATA', 'PSTRB']]
@@ -64,7 +66,23 @@ def main():
         sample = samples[time]
         def value(name, sample=sample):
             return sample['uncore_gate_tb.' + name]
+        ready = value('M_HREADY')
+        assert (row['down_accept'] == '1') == bool(ready and value('M_HTRANS') & 2)
+        assert (row['down_complete'] == '1') == bool(ready and pending is not None)
+        assert value('M_HRESP') == 0
+        if row['down_complete'] == '1':
+            assert pending == current[0] == current[1] and pending is not None
+            owner = owners[pending]
+            assert 'data_complete' not in owner and row['down_ready'] == '1'
+            owner['data_complete'] = time
+            owner['response_data'] = int(row['down_rdata'], 16)
+            payload = owner['a_payload']
+            if payload['write']:
+                assert int(row['down_wdata'], 16) == payload['data'] and int(row['down_strb'], 16) == payload['strobe']
+            pending = None
+        old_owner = current[0]
         for side, prefix in enumerate(['a', 'b']):
+            assert (row[prefix + '_accept'] == '1') == bool(value(f'ready[{side}]') and value(f'trans[{side}]') & 2)
             if capture[side] is not None:
                 payload = owners[capture[side]][prefix + '_payload']
                 payload.update(data=value(f'wd[{side}]'), strobe=value(f'strb[{side}]'))
@@ -80,7 +98,7 @@ def main():
                 owner[prefix + '_payload'] = payload; owner[prefix + '_accept'] = time
                 if payload['write']:
                     capture[side] = identity
-        for event, condition in [('pair', row['pair_valid'] == row['pair_ready'] == '1'), ('authorization', row['authorized'] == '1'), ('address_accept', row['down_accept'] == '1'), ('data_complete', row['down_complete'] == '1')]:
+        for event, condition in [('pair', row['pair_valid'] == row['pair_ready'] == '1'), ('authorization', row['authorized'] == '1'), ('address_accept', row['down_accept'] == '1')]:
             if not condition:
                 continue
             assert current[0] == current[1] and current[0] is not None
@@ -95,35 +113,32 @@ def main():
                 assert 'authorization' in owner and pending is None and int(row['owner_seq']) == owner['ordinal_0based']
                 payload = owner['a_payload']; assert int(row['down_addr'], 16) == payload['address'] and int(row['down_trans'], 2) == payload['trans']
                 pending = current[0]
-            if event == 'data_complete':
-                assert pending == current[0]
-                payload = owner['a_payload']; owner['response_data'] = int(row['down_rdata'], 16)
-                if payload['write']:
-                    assert int(row['down_wdata'], 16) == payload['data'] and int(row['down_strb'], 16) == payload['strobe']
-                pending = None
         if value('actual_uncore.ram.ram.memwriteD'):
-            owner = owners[current[0]]; payload = owner['a_payload']
+            owner = owners[old_owner]; payload = owner['a_payload']
             assert row['down_complete'] == '1' and payload['write'] and payload['address'] >= 0x80000000
             assert value('actual_uncore.ram.ram.HADDRD') == payload['address'] and 'ram_effect' not in owner
             owner['ram_effect'] = time
             for lane in range(8):
                 if payload['strobe'] & (1 << lane):
                     expected[(payload['address'] & 255 & ~7) + lane] = (payload['data'] >> (8 * lane)) & 255
-            ram.append({'time_ps': time, 'epoch': epoch, 'owner': current[0], **payload})
+            ram.append({'time_ps': time, 'epoch': epoch, 'owner': old_owner, **payload})
         if not value('actual_uncore.uartgen.uart.MEMWb'):
-            owner = owners[current[0]]; payload = owner['a_payload']
+            owner = owners[old_owner]; payload = owner['a_payload']
             assert row['down_complete'] == '1' and payload['address'] == 0x10000000 and payload['write'] and 'uart_effect' not in owner
             assert not value('actual_uncore.uartgen.uart.uartPC.DLAB')
             assert value('actual_uncore.PSEL') == 8 and value('actual_uncore.PENABLE') == value('actual_uncore.PWRITE') == 1
             assert value('actual_uncore.uartgen.uart.Din') == payload['data'] & 255
             assert value('actual_uncore.PADDR') == payload['address'] and value('actual_uncore.PWDATA') == payload['data'] and value('actual_uncore.PSTRB') == payload['strobe']
             owner['uart_effect'] = time
-            uart.append({'time_ps': time, 'epoch': epoch, 'owner': current[0], **{name: value('actual_uncore.' + name) for name in ['PSEL', 'PENABLE', 'PWRITE', 'PADDR', 'PWDATA', 'PSTRB']}})
+            uart.append({'time_ps': time, 'epoch': epoch, 'owner': old_owner, **{name: value('actual_uncore.' + name) for name in ['PSEL', 'PENABLE', 'PWRITE', 'PADDR', 'PWDATA', 'PSTRB']}})
     with (gate / 'memory.csv').open() as stream:
         final = bytearray(int(row['value'], 16) for row in csv.DictReader(stream) if row['snapshot'] == 'final')
     assert final == expected and len(owners) == 61 and len(ram) == 33 and len(uart) == 1
     assert all(all(key in owner for key in ['a_accept', 'b_accept', 'pair', 'registered_match', 'authorization', 'address_accept', 'data_complete', 'a_complete', 'b_complete']) for owner in owners.values())
     assert all(owner['a_complete'] == owner['b_complete'] for owner in owners.values())
+    for owner in owners.values():
+        delta = owner['a_complete'] - owner['data_complete']
+        assert delta == (0 if args.write_fast and 'ram_effect' in owner else 20)
     dump(output / 'ab-downstream-ledger.json', owners)
     for name, rows in [('owner-ledger', [{'owner': key, **owner} for key, owner in owners.items()]), ('ram-side-effects', ram), ('uart-apb-ledger', uart)]:
         with (output / (name + '.csv')).open('x', newline='') as stream:

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 // Build/elaboration only. This binary is NOT run as a dual-core program test.
-module wrapper_build_tb;
+module wrapper_build_tb #(parameter bit WRITE_FAST=0, READ_FAST=0);
   import cvw::*;
   `include "config.vh"
   `include "parameter-defs.vh"
@@ -43,7 +43,7 @@ module wrapper_build_tb;
   logic [31:0] owner_seq;
   logic  authorized_dispatch,down_accept,down_complete;
   logic [63:0] pairing_wait_cycles,a_peer_wait_cycles,b_peer_wait_cycles,pair_backpressure_cycles,paired_requests;
-  wallylockstepsoc #(P) dut(.clk,.reset_ext,.reset,.HRDATAEXT,.HREADYEXT,.HRESPEXT,.HSELEXT,.ExternalStall,.HCLK,.HRESETn,.HADDR,.HWDATA,.HWSTRB,.HWRITE,.HSIZE,.HBURST,.HPROT,.HTRANS,.HMASTLOCK,.HREADY,.TIMECLK,.GPIOIN,.GPIOOUT,.GPIOEN,.UARTSin,.UARTSout,.SPIIn,.SPIOut,.SPICS,.SPICLK,.SDCIn,.SDCCmd,.SDCCS,.SDCCLK,.PWMGPIO,.fault_valid,.compare_fault_reason,.gate_fault,.owner_seq,.authorized_dispatch,.down_accept,.down_complete,.pairing_wait_cycles,.a_peer_wait_cycles,.b_peer_wait_cycles,.pair_backpressure_cycles,.paired_requests);
+  wallylockstepsoc #(.P(P),.ENABLE_WRITE_FAST_RESPONSE(WRITE_FAST),.ENABLE_READ_PIPELINE(READ_FAST)) dut(.clk,.reset_ext,.reset,.HRDATAEXT,.HREADYEXT,.HRESPEXT,.HSELEXT,.ExternalStall,.HCLK,.HRESETn,.HADDR,.HWDATA,.HWSTRB,.HWRITE,.HSIZE,.HBURST,.HPROT,.HTRANS,.HMASTLOCK,.HREADY,.TIMECLK,.GPIOIN,.GPIOOUT,.GPIOEN,.UARTSin,.UARTSout,.SPIIn,.SPIOut,.SPICS,.SPICLK,.SDCIn,.SDCCmd,.SDCCS,.SDCCLK,.PWMGPIO,.fault_valid,.compare_fault_reason,.gate_fault,.owner_seq,.authorized_dispatch,.down_accept,.down_complete,.pairing_wait_cycles,.a_peer_wait_cycles,.b_peer_wait_cycles,.pair_backpressure_cycles,.paired_requests);
   initial begin
     clk='0;
     reset_ext='0;

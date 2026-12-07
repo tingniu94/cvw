@@ -16,7 +16,10 @@ module f3a_output_tb;
   logic A_complete=0,B_complete=0;
   logic [2:0] gate_fault;
   logic authorized_dispatch,policy_reject,down_accept,down_complete,address_phase,data_phase,response_pending;
-  ahb_lockstep_output #(.SEQ_WIDTH(8),.ENABLE_INCR8(1)) dut(.*);
+  ahb_lockstep_output #(.SEQ_WIDTH(8),.ENABLE_INCR8(1)) dut(
+    .preview_match(1'b0),.fast_response_ready(1'b0),.preview_addr('0),
+    .preview_seq('0),.preview_write(1'b0),.preview_lock(1'b0),.preview_size('0),
+    .preview_burst('0),.preview_trans('0),.preview_prot('0),.fast_release(),.fast_accept(),.*);
   integer cycle=0,auths=0,accepts=0,completes=0,responses=0,cases=0,fd;
   string scenario="reset";
   bit pending=0;

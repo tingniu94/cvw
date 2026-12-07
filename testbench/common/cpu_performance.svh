@@ -55,8 +55,11 @@
     g3_guard_fd=$fopen("guard-samples.csv","w");
     $fdisplay(g3_cpu_fd,"time_ps,cycle,core,common_end,legacy_end,pc,instruction,retire,tohost,stalls,memory_stalls,mcycle,minstret,csr_flags");
     $fdisplay(g3_bus_fd,"cycle,bus,hresetn,ready,resp,trans,burst,size,addr,write,wdata,strb,rdata");
-    $fdisplay(g3_guard_fd,"cycle,state,a_offer,b_offer,pair_valid,pair_ready,match_valid,match_ready,auth,accept,complete,response_pending,a_capture,b_capture,a_complete,b_complete,a_pending,b_pending,owner,busy_gap,peer_counter,pair_bp_counter");
+    $fdisplay(g3_guard_fd,"cycle,state,a_offer,b_offer,pair_valid,pair_ready,match_valid,match_ready,auth,accept,complete,response_pending,a_capture,b_capture,a_complete,b_complete,a_pending,b_pending,owner,busy_gap,peer_counter,pair_bp_counter,fast_accept,preview_match,address_owner");
   end
+`ifdef CVW_DIRTY_TRACE
+  `include "dirty_writeback_monitor.svh"
+`endif
   always @(posedge clk) begin : g3_observe
     bit host,all_done,all_drained;
     if(reset) begin
@@ -81,12 +84,18 @@
         if(g3_pending[b]) all_drained=0;
       end
 `ifdef CVW_DUAL_CORE
-      $fdisplay(g3_guard_fd,"%0d,%0d,%b,%b,%b,%b,%b,%b,%b,%b,%b,%b,%b,%b,%b,%b,%b,%b,%0d,%b,%0d,%0d",g3_cycle,dut.lockstep_guard.output_backend.state,dut.lockstep_guard.A_req_valid,dut.lockstep_guard.B_req_valid,dut.pair_valid,dut.pair_ready,dut.match_valid,dut.match_ready,dual_auth,dual_accept,dual_complete,dut.response_pending,dut.A_rsp_capture,dut.B_rsp_capture,dut.A_complete,dut.B_complete,dut.A_pending_valid,dut.B_pending_valid,dual_owner,dut.lockstep_guard.output_backend.busy_gap,dual_peer,dual_backpressure);
+      $fdisplay(g3_guard_fd,"%0d,%0d,%b,%b,%b,%b,%b,%b,%b,%b,%b,%b,%b,%b,%b,%b,%b,%b,%0d,%b,%0d,%0d,%b,%b,%0d",g3_cycle,dut.lockstep_guard.output_backend.state,dut.lockstep_guard.A_req_valid,dut.lockstep_guard.B_req_valid,dut.pair_valid,dut.pair_ready,dut.match_valid,dut.match_ready,dual_auth,dual_accept,dual_complete,dut.response_pending,dut.A_rsp_capture,dut.B_rsp_capture,dut.A_complete,dut.B_complete,dut.A_pending_valid,dut.B_pending_valid,dual_owner,dut.lockstep_guard.output_backend.busy_gap,dual_peer,dual_backpressure,dut.lockstep_guard.fast_accept,dut.lockstep_guard.preview_match,
+        dut.lockstep_guard.fast_accept ? dut.lockstep_guard.pair_seq : dual_owner);
       assert(!dual_fault) else $fatal(1,"Unexpected Guard fault");
 `endif
       all_done=1;
       for(integer i=0;i<G3_CORES;i++) if(!g3_host_done[i]) all_done=0;
-      if(all_done&&all_drained) g3_finished<=1;
+      if(all_done&&all_drained) begin
+`ifdef CVW_DIRTY_TRACE
+        if(dirty_trace && !g3_finished) dirty_dump_ram();
+`endif
+        g3_finished<=1;
+      end
       if(CurrState==STATE_RUN_TEST&&TestComplete) begin
         assert(g3_finished) else $fatal(1,"Premature test completion");
         g3_trace_done=1;

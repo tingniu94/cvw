@@ -1,12 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
-// One-owner AHB-Lite master; optional validated INCR8 with BUSY gaps.
+// AHB-Lite master with optional same-edge read continuation.
 // Common reset must flush the slave too; accepted side effects cannot roll back.
 module ahb_lockstep_output #(
   parameter integer ADDR_WIDTH=56, DATA_WIDTH=64,
   parameter integer STRB_WIDTH=DATA_WIDTH/8, SEQ_WIDTH=32,
-  parameter bit ENABLE_INCR8=0
+  parameter bit ENABLE_INCR8=0, ENABLE_READ_PIPELINE=0, ENABLE_WRITE_FAST_RESPONSE=0,
+  parameter logic [ADDR_WIDTH-1:0] RAM_BASE='0, RAM_MASK='0
 )(
   input logic HCLK,HRESETn,inhibit,
+  input logic preview_match, fast_response_ready,
+  input logic [ADDR_WIDTH-1:0] preview_addr,
+  input logic [SEQ_WIDTH-1:0] preview_seq,
+  input logic preview_write,preview_lock,
+  input logic [2:0] preview_size,preview_burst,
+  input logic [1:0] preview_trans,
+  input logic [3:0] preview_prot,
+  output logic fast_release,fast_accept,
   input logic match_valid,
   output logic match_ready,
   input logic [SEQ_WIDTH-1:0] match_seq,
@@ -49,27 +58,40 @@ module ahb_lockstep_output #(
   logic [2:0] owner_burst;
   logic [1:0] owner_trans;
   logic context_fault,context_active,busy_gap;
-  logic [3:0] context_accepted;
+  logic [3:0] context_accepted,context_completed;
+  logic saved_authorization,continuation_legal,ram_read,ram_write,wait_seen;
+  logic read_fast_release,write_fast_release;
+  logic [ADDR_WIDTH:0] cmd_last_write_byte;
+  logic [ADDR_WIDTH:0] cmd_last_byte;
   logic [ADDR_WIDTH-1:0] expected_addr;
   generate if(ENABLE_INCR8) begin : burst_mode
     ahb_lockstep_burst_context #(.ADDR_WIDTH(ADDR_WIDTH),.DATA_WIDTH(DATA_WIDTH),
       .ENABLE_INCR8(ENABLE_INCR8)) validator(
       .HCLK,.HRESETn,.cmd_valid(match_valid),
       .consumer_ready((state==EMPTY)&&(gate_fault==0)&&M_HREADY),
-      .cmd_ready(match_ready),.authorized(authorized_dispatch),.rejected(policy_reject),
-      .cmd_addr,.cmd_write,.cmd_lock,.cmd_size,.cmd_burst,.cmd_trans,.cmd_prot,
+      .cmd_ready(match_ready),.authorized(saved_authorization),.rejected(policy_reject),
+      .cmd_addr(read_fast_release ? preview_addr : cmd_addr),
+      .cmd_write(read_fast_release ? preview_write : cmd_write),
+      .cmd_lock(read_fast_release ? preview_lock : cmd_lock),
+      .cmd_size(read_fast_release ? preview_size : cmd_size),
+      .cmd_burst(read_fast_release ? preview_burst : cmd_burst),
+      .cmd_trans(read_fast_release ? preview_trans : cmd_trans),
+      .cmd_prot(read_fast_release ? preview_prot : cmd_prot),
+      .fast_accept,.continuation_legal,
       .down_accept,.down_complete,.end_burst(1'b0),.compare_fault(inhibit),
       .fault(context_fault),.fault_reason(),.burst_active(context_active),
       .beat_pending(),.waiting_data(),.beat_index(),.accepted_count(context_accepted),
-      .completed_count(),.expected_addr);
+      .completed_count(context_completed),.expected_addr);
   end else begin : single_mode
     assign context_fault=0;
     assign context_active=0;
     assign context_accepted=0;
+    assign context_completed=0;
+    assign continuation_legal=0;
     assign expected_addr='0;
     assign match_ready=HRESETn&&(state==EMPTY)&&!inhibit&&(gate_fault==0)&&
       (M_HREADY||!supported);
-    assign authorized_dispatch=match_valid&&match_ready&&supported;
+    assign saved_authorization=match_valid&&match_ready&&supported;
     assign policy_reject=match_valid&&match_ready&&!supported;
   end endgenerate
   // Keep an unfinished fixed burst open, including fail-closed fault waits.
@@ -81,16 +103,31 @@ module ahb_lockstep_output #(
     ((cmd_addr & ((ADDR_WIDTH'(1)<<cmd_size)-ADDR_WIDTH'(1)))=='0);
   // Do not change even IDLE bus outputs across a pre-existing HREADY stall.
   // Unsupported metadata can be fault-received without changing the bus.
-  assign address_phase=HRESETn&&(state==ADDRESS);
+  // Credit for the old owner is independent of the live next candidate.
+  assign read_fast_release=ENABLE_READ_PIPELINE && data_phase && ram_read && fast_response_ready &&
+    M_HREADY && !M_HRESP && !error_seen;
+  // DATA is reachable only from a matched, authorized and accepted address.
+  // This path returns the old owner's success and never claims a new address.
+  assign write_fast_release=(ENABLE_WRITE_FAST_RESPONSE && down_complete && ram_write &&
+    owner_write && fast_response_ready && !M_HRESP && !error_seen &&
+    !inhibit && !context_fault && gate_fault==0) === 1'b1;
+  assign fast_release=read_fast_release || write_fast_release;
+  // A stalled BUSY is held through its accepting edge; the new upstream
+  // request then takes the saved path. The fast address never enters a wait.
+  assign fast_accept=(read_fast_release && !wait_seen && preview_match && continuation_legal) === 1'b1;
+  assign authorized_dispatch=saved_authorization || fast_accept;
+  assign address_phase=HRESETn&&((state==ADDRESS)||fast_accept);
+  assign cmd_last_byte={1'b0,cmd_addr}+((({{ADDR_WIDTH{1'b0}},1'b1}<<cmd_size)<<3)-1'b1);
+  assign cmd_last_write_byte={1'b0,cmd_addr}+(({{ADDR_WIDTH{1'b0}},1'b1}<<cmd_size)-1'b1);
   assign data_phase=HRESETn&&(state==DATA);
   assign response_pending=HRESETn&&(state==RESPONSE);
   // After sampling ERROR cycle 1 (HRESP=1,HREADY=0), cancel the
   // remaining burst in cycle 2. Keep the old data owner/control intact;
   // error_seen stays set through response release/HALTED until common reset.
   // AHB-Lite permits this HTRANS change despite the preceding ERROR stall.
-  assign M_HTRANS=!HRESETn ? 2'b00 : address_phase ? owner_trans :
+  assign M_HTRANS=!HRESETn ? 2'b00 : fast_accept ? 2'b11 : address_phase ? owner_trans :
                   error_seen ? 2'b00 : busy_gap ? 2'b01 : 2'b00;
-  assign M_HADDR=busy_gap ? expected_addr : owner_addr;
+  assign M_HADDR=(fast_accept || busy_gap) ? expected_addr : owner_addr;
   // This is the NEXT (IDLE) address direction during the old write data phase.
   assign M_HWRITE=ENABLE_INCR8 ? owner_write : address_phase&&owner_write;
   assign M_HSIZE=owner_size;
@@ -106,6 +143,23 @@ module ahb_lockstep_output #(
   assign A_rsp_valid=response_pending&&A_rsp_ready&&B_rsp_ready;
   assign B_rsp_valid=A_rsp_valid;
 
+  if(ENABLE_READ_PIPELINE) begin : read_checks
+    initial assert(ENABLE_INCR8 && RAM_MASK!='0 &&
+      (RAM_MASK & (RAM_MASK+1'b1))=='0 && (RAM_BASE & RAM_MASK)=='0) else $fatal;
+    assert property (@(posedge HCLK) disable iff(!HRESETn)
+      (down_accept && down_complete) |-> fast_accept && preview_seq==owner_seq+1'b1);
+    assert property (@(posedge HCLK) disable iff(!HRESETn)
+      fast_accept |-> preview_match && continuation_legal && (context_accepted==context_completed+1'b1));
+  end
+
+  if(ENABLE_WRITE_FAST_RESPONSE) begin : write_checks
+    initial assert(RAM_MASK!='0 && (RAM_MASK & (RAM_MASK+1'b1))=='0 &&
+      (RAM_BASE & RAM_MASK)=='0) else $fatal;
+    assert property (@(posedge HCLK) disable iff(!HRESETn)
+      write_fast_release |-> down_complete && !down_accept && !fast_accept &&
+      !authorized_dispatch && !A_rsp_valid && !B_rsp_valid);
+  end
+
   initial begin
     assert((DATA_WIDTH==32 || DATA_WIDTH==64) && STRB_WIDTH==DATA_WIDTH/8)
       else $fatal(1,"Unsupported output data/strobe width");
@@ -116,6 +170,7 @@ module ahb_lockstep_output #(
       owner_wdata<='0;owner_strb<='0;owner_size<='0;owner_prot<='0;
       owner_burst<=0;owner_trans<=2'b10;
       error_seen<=0;a_finished<=0;b_finished<=0;
+      ram_read<=0;ram_write<=0;wait_seen<=0;
       rsp_rdata<='0;rsp_resp<=0;gate_fault<=0;
     end else begin
       if(ENABLE_INCR8 && context_fault) gate_fault[0]<=1;
@@ -128,13 +183,27 @@ module ahb_lockstep_output #(
             owner_prot<=cmd_prot;owner_wdata<=cmd_wdata;owner_strb<=cmd_wstrb;
             owner_burst<=cmd_burst;owner_trans<=cmd_trans;
             error_seen<=0;a_finished<=0;b_finished<=0;
+            wait_seen<=0;
+            ram_read<=ENABLE_READ_PIPELINE && !cmd_write && cmd_burst==3'b101 &&
+              (cmd_addr & ~RAM_MASK)==RAM_BASE && !cmd_last_byte[ADDR_WIDTH] &&
+              (cmd_last_byte[ADDR_WIDTH-1:0] & ~RAM_MASK)==RAM_BASE;
+            ram_write<=ENABLE_WRITE_FAST_RESPONSE && cmd_write &&
+              (cmd_addr & ~RAM_MASK)==RAM_BASE && !cmd_last_write_byte[ADDR_WIDTH] &&
+              (cmd_last_write_byte[ADDR_WIDTH-1:0] & ~RAM_MASK)==RAM_BASE;
             state<=ADDRESS;
           end
         end
         ADDRESS: if(M_HREADY) state<=DATA;
         DATA: begin
           if(M_HRESP) error_seen<=1;
-          if(M_HREADY) begin
+          if(!M_HREADY) wait_seen<=1;
+          if(fast_release) begin
+            wait_seen<=0;
+            if(fast_accept) begin
+              owner_seq<=preview_seq;
+              owner_addr<=expected_addr;
+            end else state<=EMPTY;
+          end else if(M_HREADY) begin
             rsp_rdata<=M_HRDATA;rsp_resp<=M_HRESP||error_seen;
             if(M_HRESP||error_seen) gate_fault[1]<=1;
             state<=RESPONSE;

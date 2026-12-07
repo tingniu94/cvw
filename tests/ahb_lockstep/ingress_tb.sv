@@ -20,7 +20,7 @@ module ingress_tb;
   logic [63:0] req_wdata, rsp_rdata = 0;
   logic [7:0] req_wstrb;
   logic rsp_valid = 0, rsp_ready, rsp_resp = 0;
-  ahb_lockstep_ingress dut(.*);
+  ahb_lockstep_ingress dut(.fast_release(1'b0),.fast_claim(1'b0),.next_seq(),.*);
   always #5 HCLK = ~HCLK;
 
   typedef struct packed {

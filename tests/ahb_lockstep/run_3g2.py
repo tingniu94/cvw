@@ -11,6 +11,7 @@ from run_3g1 import ROOT, dump, execute, rtl_sources
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__); parser.add_argument('output', type=Path)
+    parser.add_argument('--read-pipeline', action='store_true')
     args = parser.parse_args(); run = args.output.resolve(); run.mkdir(parents=True, exist_ok=False)
     rtl = rtl_sources(subprocess.check_output(['git', 'ls-files', 'src'], cwd=ROOT, text=True).splitlines())
     bench = ['testbench/testbench.sv'] + sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'testbench/common').glob('*.sv'))
@@ -36,11 +37,12 @@ def main():
     assert len(symbols) == 1 and symbols[0] != 0, 'ELF tohost symbol missing/ambiguous'
     dump(run / 'termination-symbol.json', {'tohost': hex(symbols[0]), 'source': 'frozen ELF data symbol'})
     paths = [str(ROOT / name) for name in sources]
+    defines = '+define+CVW_DUAL_CORE' + ('+CVW_READ_PIPELINE' if args.read_pipeline else '')
     lint = ['verilator', '--lint-only', '--timing', '--assert', '--relative-includes', '--timescale', '1ps/1ps', '--top-module', 'testbench',
-            '-I' + str(ROOT / 'config/rv64gc'), '-I' + str(ROOT / 'config/shared'), '+define+CVW_DUAL_CORE', '-GMAKE_VCD=1'] + paths
+            '-I' + str(ROOT / 'config/rv64gc'), '-I' + str(ROOT / 'config/shared'), defines, '-GMAKE_VCD=1'] + paths
     execute(run, 'dual-lint', lint)
     command = ['make', '-C', str(ROOT / 'sim/verilator'), 'WALLYCONF=rv64gc', 'TESTBENCH=testbench',
-               'SOURCES=' + ' '.join(paths), 'DEFINE_ARGS=+define+CVW_DUAL_CORE', 'PARAM_ARGS=MAKE_VCD=1', 'WORKDIR=' + str(run / 'work-dual'),
+               'SOURCES=' + ' '.join(paths), 'DEFINE_ARGS=' + defines, 'PARAM_ARGS=MAKE_VCD=1', 'WORKDIR=' + str(run / 'work-dual'),
                'VERILATOR_FLAGS=--assert --timing --trace-fst --no-trace-top --stats --timescale 1ps/1ps']
     execute(run, 'dual-build', command)
     runtime = run / 'dual'; (runtime / 'logs').mkdir(parents=True)

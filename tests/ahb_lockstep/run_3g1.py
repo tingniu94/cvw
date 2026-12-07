@@ -36,10 +36,15 @@ def rtl_sources(tracked):
 def main():
     parser = argparse.ArgumentParser(description=__doc__); parser.add_argument('output', type=Path)
     parser.add_argument('--phase', choices=['gate', 'wrapper', 'single', 'all'], default='all')
+    parser.add_argument('--write-fast', action='store_true')
+    parser.add_argument('--source-manifest', type=Path, help='Reuse an explicit manifest without querying Git')
     args = parser.parse_args(); run = args.output.resolve()
     run.mkdir(parents=True, exist_ok=False)
-    tracked = subprocess.check_output(['git', 'ls-files', 'src'], cwd=ROOT, text=True).splitlines()
-    rtl = rtl_sources(tracked)
+    if args.source_manifest:
+        manifest = json.loads(args.source_manifest.read_text())['rtl_and_bench']
+        rtl = [name for name in manifest if name.startswith('src/')]
+    else:
+        rtl = rtl_sources(subprocess.check_output(['git', 'ls-files', 'src'], cwd=ROOT, text=True).splitlines())
     assert 'src/ebu/ahb_guard.sv' not in rtl
     snapshot = run / 'source-snapshot'
     support = ['testbench/testbench.sv', 'sim/verilator/Makefile', 'sim/verilator/wrapper.c'] + sorted(str(p.relative_to(ROOT)) for directory, pattern in [('config/rv64gc', '*.vh'), ('config/shared', '*.vh'), ('testbench/common', '*.sv')] for p in (ROOT / directory).glob(pattern))
@@ -52,13 +57,21 @@ def main():
         (inputs / ('hello' + suffix)).write_bytes((ROOT / ('examples/C/hello/hello' + suffix)).read_bytes())
     dump(run / 'inputs-sha256.json', {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs.iterdir()})
     dump(run / 'source-sha256.json', {str(p.relative_to(snapshot)): hashlib.sha256(p.read_bytes()).hexdigest() for p in snapshot.rglob('*') if p.is_file()})
-    dump(run / 'environment.json', {key: subprocess.check_output(command, cwd=ROOT, text=True).strip() for key, command in {
-        'branch': ['git', 'branch', '--show-current'], 'head': ['git', 'rev-parse', 'HEAD'], 'status': ['git', 'status', '--short'], 'verilator': ['verilator', '--version']}.items()})
+    environment = {'verilator': subprocess.check_output(['verilator', '--version'], text=True).strip()}
+    if args.source_manifest:
+        environment['source_manifest'] = str(args.source_manifest.resolve())
+    else:
+        for key, command in {'head': ['rev-parse', 'HEAD'], 'branch': ['branch', '--show-current'],
+                             'status': ['status', '--short']}.items():
+            environment[key] = subprocess.check_output(['git', *command], cwd=ROOT, text=True).strip()
+    dump(run / 'environment.json', environment)
     common = ['verilator', '--timing', '--assert', '--timescale', '1ps/1ps', '-I' + str(ROOT / 'config/rv64gc'), '-I' + str(ROOT / 'config/shared')]
     results = {'REAL_DUAL_CORE_HELLO': 'Pending', 'full_F2_acceptance_complete': False}
     if args.phase in ('gate', 'all'):
         sources = [str(ROOT / name) for name in rtl + [NEW[1]]]
         base = common + ['--top-module', 'uncore_gate_tb']
+        if args.write_fast:
+            base += ["-GWRITE_FAST=1'b1"]
         execute(run, 'gate-lint', base + ['--lint-only'] + sources)
         execute(run, 'gate-build', base + ['--binary', '--trace-fst', '--Mdir', str(run / 'work-gate'), str(ROOT / NEW[4])] + sources)
         runtime = run / 'gate'; runtime.mkdir()

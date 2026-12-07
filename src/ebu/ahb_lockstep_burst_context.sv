@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
-// F1 standalone validator. cmd_* MUST be a registered MATCH saved payload.
-// This block does not drive AHB or manufacture responses. One issued beat at a time.
+// F1 validator shared by saved commands and an atomic read continuation.
 module ahb_lockstep_burst_context #(
   parameter integer ADDR_WIDTH=56, DATA_WIDTH=64,
   parameter bit ENABLE_INCR8=0
@@ -15,6 +14,8 @@ module ahb_lockstep_burst_context #(
   input logic [3:0] cmd_prot,
   // Explicit scheduler events, NOT unqualified HREADY or live IDLE/BUSY.
   input logic down_accept,down_complete,end_burst,compare_fault,
+  input logic fast_accept,
+  output logic continuation_legal,
   output logic fault,
   // bit0 shape/policy,1 alignment,2 boundary,3 sequence,4 address,
   // bit5 invariant control,6 premature end,7 comparator fault,8 event ownership
@@ -53,12 +54,18 @@ module ahb_lockstep_burst_context #(
       if(cmd_burst==5)
         reasons[2]=(last_addr[ADDR_WIDTH:10]!={1'b0,cmd_addr[ADDR_WIDTH-1:10]});
     end
+  end
+  always_comb begin
     events='0;
     events[6]=end_burst && burst_active &&
       !((phase==DATA)&&down_complete&&(accepted_count==8));
     events[7]=compare_fault;
-    events[8]=(down_accept && phase!=ADDRESS)||(down_complete && phase!=DATA);
+    events[8]=(down_accept && phase!=ADDRESS && !fast_accept)||
+              (down_complete && phase!=DATA)||
+              (fast_accept && !(down_accept && down_complete && continuation_legal));
   end
+  assign continuation_legal=(phase==DATA) && burst_active && (accepted_count<8) &&
+    !saved_write && !fault && !compare_fault && (reasons==0);
   assign cmd_ready=HRESETn && !fault && (phase==READY) && consumer_ready && (events==0);
   assign authorized=cmd_valid && cmd_ready && (reasons==0);
   assign rejected=cmd_valid && cmd_ready && (reasons!=0);
@@ -75,12 +82,13 @@ module ahb_lockstep_burst_context #(
     end else begin
       // Completion/acceptance of already authorized work remains accounted for
       // even if a comparator fault arrives; fault never authorizes new work.
-      if(down_accept && phase==ADDRESS) begin
+      if(down_accept && ((phase==ADDRESS) || fast_accept)) begin
         phase<=DATA;accepted_count<=accepted_count+1'b1;
         if(burst_active) expected_addr<=expected_addr+step_bytes;
       end
       if(down_complete && phase==DATA) begin
-        phase<=READY;completed_count<=completed_count+1'b1;
+        phase<=fast_accept ? DATA : READY;
+        completed_count<=completed_count+1'b1;
         if(burst_active && accepted_count==8) burst_active<=0;
       end
       if(!fault) begin

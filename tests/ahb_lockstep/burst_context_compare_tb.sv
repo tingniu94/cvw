@@ -63,6 +63,7 @@ ahb_lockstep_compare cmp(
 .saved_b_wdata(),
 .saved_b_wstrb());
 ahb_lockstep_burst_context #(.ENABLE_INCR8(1)) val(
+    .fast_accept(1'b0),.continuation_legal(),
 .HCLK(clk),.HRESETn(resetn),.cmd_valid(mv),.consumer_ready(1'b1),.cmd_ready(mr),
 .authorized(auth),.rejected(reject),.cmd_addr(saved_addr),.cmd_write(saved_write),
 .cmd_lock(saved_lock),.cmd_size(saved_size),.cmd_burst(saved_burst),.cmd_trans(saved_trans),

@@ -358,3 +358,52 @@ Problems & Solutions：run-001新TB IFUReqDelay階層誤寫，修正為ebufsmarb
 - UART同一份36 Bytes；AHB全部Owner完成無Pending；No-Fault、Assertions、Counter/ROI/Latency驗收全PASS。11組Regression重跑全PASS，Ruff py39/py313與Diff Check PASS。RUF007採Python3.9相容Index Traversal修正，不停用規則。
 - 結果：`artifacts/ahb-lockstep-step3g/3g3-run-002/`，最終Replayer為`analysis-003`；Regression：`3g3-regression-run-001/`；文件：`docs/ahb-dual-core-step3g-3.md`。
 - F2b NOT_MET、full_F2_acceptance_complete=false；原EBU HRESP Trap/Recovery、其他Workload Benchmark及真正CPU Fault Injection仍Pending。未進入下一階段，未Commit/Push，個人config.ini、手動INI及所有舊資料均保留。
+
+## 2026-12-07 — Step 3H-0 AHB Guard Pipeline Overlap Architecture Audit
+
+- 依 2026-11-26 Meeting 順序，先審查 F2b Downstream Pipeline Overlap。實際基準為 `ahb-lockstep-step3`／`5ba71a8b7`，本輪工作限於架構審查、被動量測與驗收規格。保留個人設定、歷史 Artifacts 與 Backups。
+- 新跑 `3h0-baseline-run-002` 的 Single／Dual Hello 為 11,588／12,768 Cycles，System Overhead 10.182947877%。36 個 Read INCR8 的 Single／Dual A/B／Dual Downstream Latency 分別 8／48／43 Cycles，同拍 Overlap 252／各 252／0。Output BUSY 1,260，A/B Peer Wait 0/0，993 個 Dual Owner 的 Down Complete→A/B Complete 均為 2 Cycles。
+- 現行 Output ADDRESS/DATA 互斥、F1 Phase 互斥，以及雙側 Ingress 等 Response 釋放才提交下筆 Saved Request，共同造成序列化。F1 103、F2 三寬度各 37、F3c 248/248 符合預期。另重跑 Step 3E 及巢狀 3D／3C／3B，全部通過。F2b 因果重播三寬度各核對 35 條相鄰 Owner，並與本輪及歷史 FST 交叉檢查。
+- 3H-1 推薦從合法 RAM Read INCR8 下手，保留完整 A/B 比對與 Validator，依舊 Data Owner 給 Credit，獨立追蹤 Address/Data/Response Owner。同步 Zero-wait 驗收為八筆連續 Address 與七次 Burst 內下游 Overlap。Write 保留完整 Payload 授權及非 Posted 路徑。
+- 技術文件見 `docs/ahb-dual-core-step3h-0.md`，原始證據與 Git diff 在 `artifacts/ahb-lockstep-step3h/`。F2b **NOT_MET**，`full_F2_acceptance_complete=false`。本輪停在 3H-0，未修改功能 RTL、未進 Real-Core Fault Injection／Recovery／Rollback、未 Commit／Push。
+
+## 2026-12-07 — Step 3H-1 Read INCR8 Pipeline Overlap
+
+- 在 `ahb-lockstep-step3`／`5ba71a8b7` 實作可切換的 Guard RAM Read INCR8 Fast Path。Legacy 預設保留，原 CPU、EBU、Cache、Uncore 及 rv64gc BURST_EN 未改動。舊合法 Data Owner 先完成，新 Address 經 A/B 完整 Read Control 比對與共用 F1 Policy 才同拍接受。
+- 完整 Guard 的同步 Zero-wait 兩模式首筆 Downstream Acceptance 皆為 Cycle 16。Optimized 八筆連續 Acceptance、七次 Burst 內 Overlap、下游／A／B 各八筆正確回覆。Latency 從 Legacy 下游 43、上游各 48 降至 8／各 11 Cycles。
+- Directed Legacy 24／Optimized 25 案均通過獨立 Replay。已驗證 Wait、Skew、BUSY、Burst Boundary Fallback、舊合法 Data Completion 與新 Mismatch 同拍、兩階段 ERROR、Reset、Write Data／Strobe Mismatch 與 Prefix Write；無未授權接受、重複交易或未授權 Write Side Effect。
+- F1 103、F2 三種寬度各 37、F3a 1,008／21 Reset、F3b 432／18 Reset、F3c 248/248、3B～3E、Controller、EBU Regression 全部 PASS。真雙 Core Hello Smoke PASS，兩側各 1,016 Owner、36 個 RAM Read INCR8 實測 252 次下游 Overlap。
+- Verilator Lint 無 UNOPTFLAT、Latch 或 Warning，實體 STA Pending。Read F2b 的 Burst 內 Zero-wait 驗收 PASS；Write Pipeline、跨 Burst Overlap 和其他 Slave Fast Path Pending。完整 F2b 仍 **NOT_MET**，`full_F2_acceptance_complete=false`。
+- 技術紀錄 `docs/ahb-dual-core-step3h-1.md`，證據 `artifacts/ahb-lockstep-step3h/3h1-run-001/`。停止於 3H-1，未進 3H-2、未 Commit／Push。
+
+## 2026-12-07 — Step 3H-1b Read Pipeline Boundary／Timing Validation
+
+- 沿用 `ahb-lockstep-step3`／`5ba71a8b7` 的 3H-1 Working Tree。Guard 功能 RTL 保留，擴充原 Testbench、Owner Replay 與被動 3G-3 量測。
+- Directed Legacy 35／Optimized 36 案通過。同步 Zero-wait 維持 8／11 Cycles、七次 Burst 內 Overlap。1 KiB、BUSY／Skew、逐 Beat／Seeded Wait、Boundary Mismatch、HRESP 與共同 Reset 通過，未授權接受、重複接受與未授權 Write Side Effect 均為 0。
+- 跨 Burst 下游 Overlap 實測仍為 0，保留 Boundary fallback。新上游 NONSEQ 可與舊回覆同拍握手；下一筆 Mismatch 不破壞舊合法 Data。Core-facing 與 Downstream 的三拍差距來自第一次 Ingress／Pair／Registered Dispatch 啟動。
+- 同 3G-3 ROI 重新實測 Dual Hello，12,768→11,702 Cycles（−8.349%）；每 Core 退休 4,117→4,186、CPI 3.101287→2.795509、Pipeline Stall Union 8,310→7,185。UART Polling 668→691，下游 Overlap 0→252、BUSY 1,260→0。3H-4 正式比較仍 Pending。
+- F1、F2、F3a/b/c、3B～3E、Controller／EBU、3H-1 Directed Regression 全部通過。Verilator Lint 無 UNOPTFLAT／Latch；缺少可用 STA 工具及已確認的雙 Core library／constraints，STA Pending。
+- 技術文件 `docs/ahb-dual-core-step3h-1b.md`，證據 `artifacts/ahb-lockstep-step3h/3h1b-run-001/`。完整 F2b **NOT_MET**，`full_F2_acceptance_complete=false`。具備 3H-2a Feasibility 審查基準，停在 3H-1b，未進 Write Pipeline 實作、未 Commit／Push。
+
+## 2026-12-07 — Step 3H-2a Write Pipeline Feasibility Analysis
+
+- 保留 3H-1b 功能 RTL 與工作樹。完整 Guard Write Baseline 兩個 Read 設定均為 Zero-wait SINGLE 1／7 Cycles、INCR8 50／56 Cycles（Downstream／Core-facing），Write Burst Overlap 0。含逐 Beat Wait 時實測 62／70 Cycles。
+- Legacy 39／Optimized 40 案通過，未授權接受、重複接受及未授權 Write Effect 均為零。另重跑 Legacy Guard＋真 Shared Uncore Gate，獨立 FST Replay 核對 61 Owners、33 次 RAM、1 次 UART THR effect。Hello 沒有真 Core RAM Writeback 樣本。
+- 前兩筆 Write 實測舊下游 Complete Cycle 548，上游完成並接受下一地址 550，新 Payload 首拍 551。即使舊 Response 可同拍回覆，Non-Posted AHB 的下一 Write Payload 仍晚於舊 Complete，增加 FIFO 不會改變此相依。
+- 建議架構審查後優先評估 RAM Write Response-only Fast Path。目標省 2 Cycles／Beat，推導 INCR8 36／40 Cycles，完整 Payload MATCH 與 Non-Posted 保留。跨 Burst、Write Pipeline、實體 STA Pending，完整 F2b 仍 NOT_MET。
+- 技術紀錄 `docs/ahb-dual-core-step3h-2a.md`，證據 `artifacts/ahb-lockstep-step3h/3h2a-run-001/`。停於 3H-2a，未修改功能 RTL、未 Commit／Push。
+
+## 2026-12-07 — Step 3H-2b RAM Write Response-only Fast Path
+
+- 新增獨立、預設關閉的 `ENABLE_WRITE_FAST_RESPONSE`。舊已授權 RAM Write 的下游 Data Completion 成功、兩側 Owner/Credit 合法時同拍回覆 A/B；原 Write Capture、Registered Comparator、F1、Non-Posted 契約與下游派送保持。
+- Zero-wait SINGLE 下游 1 Cycle、A/B 7→5。Write INCR8 下游／A/B 各側 50／56→36／40，逐 Beat Wait 案 62／70→48／54。Write-to-Write Overlap 與跨 Burst Overlap 均 0；Read Enabled 仍 8／11、七次 Burst 內 Overlap。
+- 四組參數 56／57／56／57 案通過；未授權接受、重複接受、未授權 Write Effect 均為 0。真 Shared Uncore 兩版各 61 Owners、33 RAM／1 UART 實體寫入；RAM 回覆 2→0 Cycles，UART 維持 2。
+- F1、F2、F3a/b/c、3B～3E、Controller／EBU、3H-1/1b、3H-2a 與真 Shared Uncore Regression 全通過。真 SoC Verilator Lint 無 UNOPTFLAT 或 Latch，實體 STA Pending。
+- 技術紀錄 `docs/ahb-dual-core-step3h-2b.md`、證據 `artifacts/ahb-lockstep-step3h/3h2b-run-001/`。3H-2b PASS，完整 F2b **NOT_MET**，`full_F2_acceptance_complete=false`。停於 3H-2b，未進真 CPU Dirty Writeback、未 Commit／Push。
+
+## 2026-12-07 — Step 3H-3 Real Dual-Core Dirty Cache Writeback Integration
+
+- 我以同一個固定 ELF 在真雙 Core 的兩個 D-cache Set 各寫髒四條 Line，再以第五條同 Set Load 觸發 Dirty Victim；其餘 Dirty Lines 由原 `cbo.clean` 寫回。四組開關共用 rv64gc、Clock、Reset、ELF 與 3G-3 ROI。
+- 我量到四組各 13 個 Read INCR8、8 個 Write INCR8，其中 2 個 Eviction、6 個 CBO。每組 64 次實體 RAM Write、20,480 Bytes 完全一致。A/B 各退休 439 指令；未授權、重複及遺失的 Owner／Write Effect 均為零。
+- 00／10／01／11 的共同 ROI 為 1,647／1,166／1,519／1,038 Cycles，Stall Union 各為 1,124／643／996／515。Read 開啟時 Burst 8／11 Cycles、下游 91 次 Overlap；Write 開啟時 Burst 36／40 Cycles、64 筆 Write Response 全部同拍。跨 Burst 與 Write-to-Write Overlap 仍為零。
+- 四組真 CPU Hello、Dirty ELF、3H-1／1b／2b Directed 與真 Uncore Legacy／Write Fast Gate 通過。完整 F2b NOT_MET，`full_F2_acceptance_complete=false`，物理 STA Pending。技術紀錄、第一人稱 Meeting Summary 與波形見 `docs/ahb-dual-core-step3h-3.md`，原始證據在 `artifacts/ahb-lockstep-step3h/3h3-run-001/`。本輪停在 3H-3。

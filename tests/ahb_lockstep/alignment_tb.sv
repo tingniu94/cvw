@@ -29,6 +29,7 @@ module alignment_tb;
   logic [63:0] paired_requests, pairing_wait_cycles, a_peer_wait_cycles, b_peer_wait_cycles;
   logic [63:0] pair_backpressure_cycles;
   ahb_lockstep_dual_ingress #(.SEQ_WIDTH(SEQ_WIDTH)) dut(
+    .fast_release(1'b0),.fast_claim(1'b0),.a_next_seq(),.b_next_seq(),.a_req_seq(),.b_req_seq(),
     .HCLK, .HRESETn,
     .A_HADDR(addr[0]),
     .A_HWDATA(wdata[0]),
