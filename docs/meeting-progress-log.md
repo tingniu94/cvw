@@ -415,3 +415,27 @@ Problems & Solutions：run-001新TB IFUReqDelay階層誤寫，修正為ebufsmarb
 - 我用 32 條冷 Cache Line 驗證 Read-heavy 的完整資料及 Checksum 528。Dirty 五組均驗證 64 次實體 RAM Write 與 20,480 Bytes。Dirty 的 609 拍改善可重播為 13×37＋8×16。Hello Legacy→Optimized 多 23 筆 UART LSR Poll、69 條 Poll Loop 指令，UART 輸出完全一致。
 - 無 False Mismatch、未授權接受、重複接受、遺失 Response 或未授權 Write Side Effect。Write-to-Write／跨 Burst Dual Overlap 都為 0。完整 F2b NOT_MET，`full_F2_acceptance_complete=false`，實體 STA Pending。
 - 技術紀錄與 3H-0 至 3H-4 的完整第一人稱 Meeting Summary 見 `docs/ahb-dual-core-step3h-4.md`；九張 SVG、15 組 FST、CSV、JSON 及命令見 `artifacts/ahb-lockstep-step3h/3h4-run-001/`。本輪止於 3H-4。
+
+## 2026-12-08 — Step 3I-0 Real-Core Manual Fault Injection Architecture Review
+
+- 我確認既有 F3c 的 INI、單次 Trigger、Payload 變換與 Replay 可以重用。F3c 的 248／248 證據來自 Synthetic A/B；真 Core 應從 EBU 到 Guard 之間的可關閉 Adapter 注入，以一組 post-injection pins 同時供 Registered Comparator 與 Read Preview。
+- 我規劃先做 Address、Control、Write Data／Strobe，並以真握手保留舊 Owner 的 Response 與合法 RAM Side Effect。真 EBU Timing Skew 需要另外證明 Buffer、Credit 與 Response 契約，暫列 Pending。
+- 我會以既有 Dirty Writeback ELF 的 00、11 為基準，保存原始 FST、GTKWave Save File、逐 Owner Replay 與實體 RAM 效果。架構審查已完成，實作待確認。完整 F2b NOT_MET，實體 STA Pending。 [3I-0 技術紀錄](ahb-dual-core-step3i-0.md)
+
+## 2026-12-08 — Step 3I-1 Verilator Native Real-Core Manual Fault Injection
+
+- 我將 Verilator 5.036 的 Force 白名單、C++ Phase-aware Harness 與 Runtime CLI 接到既有真雙核 Testbench。功能 RTL／Configuration 的 SHA-256 維持原值。兩組 No-Fault 重現 1,647／1,038 Cycles、439 Retirement／Core、64 次實體 RAM Write。
+- 我以 Legacy／Optimized 各八案驗證 Address、HPROT、HWDATA、HWSTRB。Optimized Read SEQ 從 Cycle 26 呈現起 Force，在 29 接受後由 Registered Comparator 記錄 Fault，舊 Owner 正常回覆。最後 SEQ 案保留 7 筆合法 Prefix，兩組 Release 案在 Reset 中解除並驗證當下 RTL 驅動。
+- 正式 Fault Run 的 Owner／RAM Replay、Verilator Lint／Build、Fast Path／真 Uncore 重播及兩種 Ruff Target 均通過。完整 F2b NOT_MET，實體 STA Pending。 [3I-1 技術紀錄](ahb-dual-core-step3i-1.md) · [WSL 操作手冊](ahb-dual-core-step3i-1-wsl.md)
+
+## 2026-12-09 — 本人於 WSL 手動重現 Hello Wally
+
+- 我親自完成 Single-Core／Legacy Dual 00／Optimized Dual 11 的 Build、Simulation 與 Independent Replay，三組均 PASS。共同 ROI 實測為 11,588／12,768／11,702 Cycles，每 Core 退休 5,761／4,117／4,186 條指令，Stall Union 為 5,500／8,310／7,185 Cycles。
+- 第一筆 `0x80000000` Read INCR8 的 FST 起迄為 230→310／260→690／260→340 ps，Latency 為 8／43／8 Cycles。Burst 內 Overlap 為 7／0／7，整體下游 Overlap 為 252／0／252。六份 GTKWave View 保留共同時間尺度及各自的實測 Marker。
+- 本次用本人手動 Run 的原始 FST 核對，與 3H-4 自動 Run 分開保存。完整 F2b NOT_MET，實體 STA Pending。 [完整紀錄與證據](ahb-dual-core-step3h-4.md)
+
+## 2026-12-09 — 本人手動 Dirty Writeback 與實驗範圍
+
+- 我在 WSL 重跑 Dirty Writeback Legacy 00／Optimized 11，Independent Replay 兩組 PASS。實測 1,647／1,038 Cycles、各 439 Retirement／Core、64 筆實體 RAM Write 與 20,480 Bytes 相符，Unauthorized／Duplicates 均為零。
+- 第一筆 0x80002000 Write INCR8 下游為 5,820→6,320／3,600→3,960 ps，Latency 50／36 Cycles。首筆 RAM Write 與 A/B 回覆相差 2／0 Cycles，下游 Write-to-Write Overlap 兩組均為零。 [Dirty 技術紀錄](ahb-dual-core-step3h-3.md)
+- 本人已手動完成三種架構的 Hello Wally、Replay、效能比較與 Read INCR8 GTKWave 觀察，並完成 Dirty 00／11 與真 RAM Array 驗證。我也從 WSL 執行 Native Fault Injection 並在 GTKWave 觀察 Core B HWDATA Bit 3、Reason 與 Gate Fault。Single Dirty Writeback、Mode 10、Mode 01 保留為 Codex 自動實驗。完整 F2b NOT_MET、實體 STA Pending，Timing Skew／Recovery 尚未完成。 [Hello 證據](ahb-dual-core-step3h-4.md) · [Fault 證據](ahb-dual-core-step3i-1.md)

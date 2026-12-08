@@ -54,7 +54,10 @@
         dual_started=1;dual_require(dual_pcf[0]==P.RESET_VECTOR&&dual_pcf[1]==P.RESET_VECTOR,"reset_vector");
       end
       dual_require(dual_cycle<250000,"bounded_watchdog");
-      dual_require(!dual_fault,"guard_fault");
+`ifdef CVW_NATIVE_FAULT
+      if ((native_fi_status() & 1) == 0)
+`endif
+        dual_require(!dual_fault,"guard_fault");
       dual_require(!dut.A_HRESP&&!dut.B_HRESP,"unexpected_core_error");
       for(integer side=0;side<2;side++) begin
         if(dual_retire[side]) begin

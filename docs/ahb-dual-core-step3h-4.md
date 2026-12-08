@@ -191,3 +191,57 @@ flowchart LR
 「我以同一 ROI 比較三項 Workload。Fully Optimized 的 Cycle Overhead 是 Hello +0.98%、Read-heavy +17.98%、Dirty Writeback +39.33%。Read-heavy 的 35 個 Burst 省 1,295 拍。Dirty 的 Read 省 481 拍、Write 省 128 拍，合計正好省 609 拍。Hello 會改變 UART 輪詢次數，所以我同時報告 Retirement、輪詢與 Wait，並用固定 Workload 檢驗 Guard 改進。」 [Normalized Cycles 圖](../artifacts/ahb-lockstep-step3h/3h4-run-001/performance-final/02-normalized-cycles.svg) · [Dirty Cycle Breakdown](../artifacts/ahb-lockstep-step3h/3h4-run-001/performance-final/09-dirty-breakdown.svg)
 
 「我會在後續 Step 3I 先以已驗證的確定性 Workload 建立 No-Fault 對照，再規劃可控、單側、Owner 對應的手動 Fault Injection。每案保存注入 Edge、Core、Owner、Detected／Sticky Fault、所有已授權 Prefix 的實際 Side Effect、未授權寫入數與 Response 排空。已完成的合法 Prefix Write 依既有契約保留。完整 F2b 仍為 NOT_MET，Write-to-Write 與跨 Burst Overlap 在本 Dual Guard 為零。Physical STA、Real-Core Fault Injection、Recovery 與 Rollback 仍待後續階段。」
+
+## 2026-12-09 使用者在 WSL 手動重現 Hello Wally
+
+本節資料來自研究者本人執行的三組 Build、Simulation 與 Independent Replay，與本章原本的 3H-4 自動 Run 分開保存。三組 PASS。以下使用共同 ROI `reset_release_to_retired_tohost_and_drained_v1`；退休數與 CPI 以每 Core 計。 [Single 對 Legacy 00](../artifacts/manual-tests/compare-single-00/summary.json) · [Single 對 Optimized 11](../artifacts/manual-tests/compare-single-11/summary.json) · [Legacy 00 Owner Replay](../artifacts/manual-tests/hello-dual-00-001/analysis-001/summary.json) · [Optimized 11 Owner Replay](../artifacts/manual-tests/hello-dual-11-001/analysis-001/summary.json)
+
+| 架構 | Cycles | Retired／Core | CPI／Core | Pipeline Stall Union／Core |
+|---|---:|---:|---:|---:|
+| Single-Core | 11,588 | 5,761 | 2.011456 | 5,500 |
+| Legacy Dual 00 | 12,768 | 4,117 | 3.101287 | 8,310 |
+| Optimized Dual 11 | 11,702 | 4,186 | 2.795509 | 7,185 |
+
+### 第一筆 Read INCR8 實測
+
+三組首筆 Address 皆為 `0x80000000`。以 CPU CSV 的實際時間對照 FST 的 HCLK Rising Edge，核對 Edge 前的 AHB Address、Control、Data、Ready 和 Response。Single 依 Shared AHB 的握手與 pending Data Owner 重建 Acceptance／Completion；Dual 另核對 `down_accept/down_complete`。200 ps 起的共同視窗與相同 Zoom 保留原始時間差，沒有把三組 Burst 平移到同一個 Edge。主 Marker 與 Named Marker A 在 First Accept，Named Marker B 在 Last Complete。
+
+| 架構／取樣介面 | First Accept（Cycle／ps） | Last Complete（Cycle／ps） | Latency | Burst 內 Overlap | 全 ROI Overlap |
+|---|---:|---:|---:|---:|---:|
+| Single／Shared AHB | 0／230 | 8／310 | 8 Cycles | 7 | 252 |
+| Legacy 00／Downstream | 3／260 | 46／690 | 43 Cycles | 0 | 0 |
+| Optimized 11／Downstream | 3／260 | 11／340 | 8 Cycles | 7 | 252 |
+
+每格為 Address Acceptance → Data Completion（ps）。
+
+| Beat／Address | Single | Legacy 00 | Optimized 11 |
+|---|---:|---:|---:|
+| 0／`0x80000000` | 230 → 240 | 260 → 270 | 260 → 270 |
+| 1／`0x80000008` | 240 → 250 | 320 → 330 | 270 → 280 |
+| 2／`0x80000010` | 250 → 260 | 380 → 390 | 280 → 290 |
+| 3／`0x80000018` | 260 → 270 | 440 → 450 | 290 → 300 |
+| 4／`0x80000020` | 270 → 280 | 500 → 510 | 300 → 310 |
+| 5／`0x80000028` | 280 → 290 | 560 → 570 | 310 → 320 |
+| 6／`0x80000030` | 290 → 300 | 620 → 630 | 320 → 330 |
+| 7／`0x80000038` | 300 → 310 | 680 → 690 | 330 → 340 |
+
+### Save Files 與 Signal Paths
+
+| 群組 | FST Path |
+|---|---|
+| Clock／Reset | `testbench.dut.HCLK`、`testbench.dut.HRESETn` |
+| Single Shared AHB | `testbench.dut.{HADDR,HWRITE,HTRANS,HBURST,HSIZE,HPROT,HRDATA,HWDATA,HWSTRB,HREADY,HRESP}` |
+| Dual A/B | `testbench.dut.{A,B}_{HADDR,HWRITE,HTRANS,HBURST,HSIZE,HPROT,HRDATA,HWDATA,HWSTRB,HREADY,HRESP}` |
+| Ingress／Pair／Comparator | `testbench.dut.lockstep_guard.{A_pending_valid,B_pending_valid,A_req_valid,B_req_valid,pair_valid,pair_ready,match_valid,match_ready,owner_seq,authorized_dispatch,fault_valid,compare_fault_reason}` |
+| Read Pipeline／Response Credit | `testbench.dut.lockstep_guard.{preview_match,fast_accept,fast_release,response_pending,fast_response_ready,A_rsp_ready,B_rsp_ready,A_rsp_valid,B_rsp_valid,A_rsp_capture,B_rsp_capture,A_complete,B_complete}`，另有 `testbench.dut.lockstep_guard.output_backend.read_fast_release` |
+| Dual Downstream | `testbench.dut.lockstep_guard.{M_HADDR,M_HWRITE,M_HTRANS,M_HBURST,M_HSIZE,M_HPROT,M_HRDATA,M_HWDATA,M_HWSTRB,M_HREADY,M_HRESP,down_accept,down_complete}` |
+
+`A/B_req_valid` 為 Ingress Offer 的觀察點。Legacy 的 Read Fast Path Signal 在該模式的 FST 仍可觀察；功能關閉時以常數呈現。所有 View 以 HCLK 為首個 Signal，A/B 成對排列，Address／Data 使用 Hex，HTRANS／HBURST 使用 Binary。 [全 Path、Beat 與 FST SHA-256](../artifacts/manual-tests/read-incr8-manual-verification-001.json)
+
+- Single [Full](../artifacts/manual-tests/hello-single-001/single/read-incr8-full.gtkw) · [Meeting](../artifacts/manual-tests/hello-single-001/single/read-incr8-meeting.gtkw)
+- Legacy 00 [Full](../artifacts/manual-tests/hello-dual-00-001/dual/read-incr8-full.gtkw) · [Meeting](../artifacts/manual-tests/hello-dual-00-001/dual/read-incr8-meeting.gtkw)
+- Optimized 11 [Full](../artifacts/manual-tests/hello-dual-11-001/dual/read-incr8-full.gtkw) · [Meeting](../artifacts/manual-tests/hello-dual-11-001/dual/read-incr8-meeting.gtkw)
+
+完整 F2b 維持 **NOT_MET**，`full_F2_acceptance_complete=false`，實體 **STA Pending**。
+
+以 GTKWave 3.3.116 實際載入六份 Save File，逐一核對顯示清單與排序。六份視窗皆顯示 **200–775 ps**，涵蓋 Legacy 最後一筆 Completion。 [GTKWave 載入驗證 Log](../artifacts/manual-tests/read-incr8-gtkwave-validation-001.log)

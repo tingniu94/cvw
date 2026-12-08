@@ -79,3 +79,58 @@ Mode 11 在 Cycle 338 完成舊 Data 並接受下一上游 SEQ；下游沒有新
 - 我用兩組同 Set 裝填與第五條 cacheable Load 觸發真 Dirty Victim，並透過既有 `cbo.clean` 把剩餘 dirty bytes 寫回。圖中的兩條路徑都由真 Core 發出，Testbench 只觀測。
 - 我在四組真 SoC 中各看到 **兩筆 Eviction＋六筆 CBO 的 Writeback INCR8**。每組經獨立 Replay 驗證 64 次實體寫入和 20 KiB 實際 RAM bytes。觀察 `SetDirty → VictimWay/LineDirty → SelWriteback/CacheBusRW → MATCH/Authorization → memwriteD` 可看到因果順序。 [CPU Store／SetDirty 波形](../artifacts/ahb-lockstep-step3h/3h3-run-001/mode-11/waveforms/store-dirty.svg) · [Legacy 全八 Beat](../artifacts/ahb-lockstep-step3h/3h3-run-001/mode-00/waveforms/full-writeback.svg) · [Optimized 全八 Beat](../artifacts/ahb-lockstep-step3h/3h3-run-001/mode-11/waveforms/full-writeback.svg)
 - 我在固定 439 Retirement／Core 的 Workload 量到 1,647→1,038 Cycles。Write-only 省 128 Cycles，對應 64 個 Response 各少兩拍；Read-only 的 Burst 內 Overlap 為 91 次。3H-4 建議以同一 ELF、相同共同 ROI 與分離的 Read-heavy、Dirty Writeback、Hello MMIO Workload 做四模式正式比較，並另報 Stall、BUSY 與 Wait。實體 Timing 效益需待 STA。
+
+## 2026-12-09 — 使用者在 WSL 手動重現 Dirty Writeback
+
+本人手動執行本節的 **Legacy 00 與 Optimized 11** Build、Simulation 與 Independent Replay，沿用原 Dirty Writeback ELF。兩組均 PASS。前文的 Codex 自動 Run 獨立保留，其中 **Single Dirty Writeback、Mode 10、Mode 01** 仍屬自動測試。 [Legacy 00 Replay](../artifacts/manual-tests/dirty-dual-00-001/analysis-001/summary.json) · [Optimized 11 Replay](../artifacts/manual-tests/dirty-dual-11-001/analysis-001/summary.json)
+
+| 共同 ROI 指標 | Legacy 00 | Optimized 11 |
+|---|---:|---:|
+| Cycles | 1,647 | 1,038 |
+| Retired／Core | 439 | 439 |
+| CPI／Core | 3.751708 | 2.364465 |
+| Pipeline Stall Union／Core | 1,124 | 515 |
+| Downstream BUSY | 791 | 224 |
+| Downstream Read INCR8 | 13 × 43 Cycles | 13 × 8 Cycles |
+| Downstream Write INCR8 | 8 × 50 Cycles | 8 × 36 Cycles |
+| Write Response Latency | 2 Cycles | 0 Cycles |
+| 實體 RAM Write／RAM Bytes Checked | 64／20,480 | 64／20,480 |
+| Unauthorized／Duplicates | 0／0 | 0／0 |
+
+首筆地址為 `0x80002000`，`HWDATA=0x5a17000000000000`，`HWSTRB=0xff`。以 CPU CSV 的實際時間核對 FST Rising Edge。握手、`memwriteD`、RAM 位址、資料與 Byte Enable 取 Edge 前值，Write Data Capture 另核對 Edge 後 A/B Ingress 的 `req_wdata/req_wstrb`。全部 64 筆寫入逐筆核對 Owner、Downstream Completion 與實體 Port；再將 Actual RAM Dump 與逐 Byte Replay 比較。兩組的 Write-to-Write Overlap 均為 0。 [逐 Beat、Signal Path、FST SHA-256](../artifacts/manual-tests/write-incr8-manual-verification-001.json)
+
+| Owner 48 事件 | Legacy 00（Cycle／ps） | Optimized 11（Cycle／ps） |
+|---|---:|---:|
+| 上游 A/B Address Acceptance | 555／5,780 | 333／3,560 |
+| Write Data Capture | 556／5,790 | 334／3,570 |
+| Pair | 557／5,800 | 335／3,580 |
+| MATCH／Authorization | 558／5,810 | 336／3,590 |
+| Downstream Address Acceptance | 559／5,820 | 337／3,600 |
+| Downstream Data Completion／Physical RAM Write | 560／5,830 | 338／3,610 |
+| A/B Core Completion | 562／5,850 | 338／3,610 |
+
+首個 Write INCR8 的 Downstream Acceptance → Completion。每筆 Physical RAM Write 與 Downstream Data Completion 同拍，Legacy 的 A/B Response 晚 2 Cycles，Optimized 與完成同拍。
+
+| Beat／地址 | Legacy 00（Cycle@ps） | Optimized 11（Cycle@ps） |
+|---|---|---|
+| 0／0x80002000 | 559@5820 → 560@5830 | 337@3600 → 338@3610 |
+| 1／0x80002008 | 566@5890 → 567@5900 | 342@3650 → 343@3660 |
+| 2／0x80002010 | 573@5960 → 574@5970 | 347@3700 → 348@3710 |
+| 3／0x80002018 | 580@6030 → 581@6040 | 352@3750 → 353@3760 |
+| 4／0x80002020 | 587@6100 → 588@6110 | 357@3800 → 358@3810 |
+| 5／0x80002028 | 594@6170 → 595@6180 | 362@3850 → 363@3860 |
+| 6／0x80002030 | 601@6240 → 602@6250 | 367@3900 → 368@3910 |
+| 7／0x80002038 | 608@6310 → 609@6320 | 372@3950 → 373@3960 |
+
+### GTKWave 與個人驗證範圍
+
+Meeting View 採相同 Zoom、順序及 Radix，兩組視窗都從各自首筆 Downstream Acceptance 前 50 ps 開始。Marker A／B 對應首筆 Acceptance／最後 Completion。Detail View Named Marker A～G 對應首筆事件表，Mode 11 的 F／G 同時。實際 Fast Response Signal 為 `testbench.dut.lockstep_guard.output_backend.write_fast_release`；RAM 位於 `testbench.dut.uncoregen.uncore.ram.ram`，實體 Port 依 `RamAddr/memwriteD/HWDATA/HWSTRB` 核對。 [RAM Port 接線](../src/uncore/ram_ahb.sv#L69)
+
+- Legacy 00 [Full](../artifacts/manual-tests/dirty-dual-00-001/dirty/write-incr8-full.gtkw) · [Meeting](../artifacts/manual-tests/dirty-dual-00-001/dirty/write-incr8-meeting.gtkw) · [Detail](../artifacts/manual-tests/dirty-dual-00-001/dirty/write-response-detail.gtkw)
+- Optimized 11 [Full](../artifacts/manual-tests/dirty-dual-11-001/dirty/write-incr8-full.gtkw) · [Meeting](../artifacts/manual-tests/dirty-dual-11-001/dirty/write-incr8-meeting.gtkw) · [Detail](../artifacts/manual-tests/dirty-dual-11-001/dirty/write-response-detail.gtkw)
+
+本人已完成 Single／Legacy 00／Optimized 11 Hello Wally、Independent Replay、效能比較與 Read INCR8 GTKWave 觀察。另完成本節 Dirty 00／11 與實際 RAM Array 驗證，以及 Native Fault Injection 的手動 WSL 操作與 GTKWave 觀察，可見 Core B HWDATA Bit 3、Reason 0x80 與 gate_fault=001。 [手動 Hello](ahb-dual-core-step3h-4.md) · [手動 Fault](ahb-dual-core-step3i-1.md)
+
+完整 F2b **NOT_MET**，`full_F2_acceptance_complete=false`，實體 **STA Pending**；真 Core Timing Skew、Recovery／Rollback 尚未完成。
+
+GTKWave 3.3.116 實際載入六份 Save File，所有顯示路徑與順序均相符。Meeting View 在 Legacy／Optimized 分別為 5,770–6,451／3,550–4,231 ps，首筆下游接受都落於相對起點 +50 ps。第一個 Write Burst 內的 BUSY Gap 合計 42／28 Cycles。 [GTKWave 載入 Log](../artifacts/manual-tests/write-incr8-gtkwave-validation-001.log)

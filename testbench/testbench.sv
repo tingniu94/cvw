@@ -372,9 +372,29 @@ module testbench;
     endcase
   end // always_comb
   // fsm output control logic
+`ifdef CVW_NATIVE_FAULT
+  import "DPI-C" function int native_fi_status();
+  import "DPI-C" function longint unsigned native_fi_value();
+  import "DPI-C" function longint unsigned native_fi_mask();
+  import "DPI-C" function int native_fi_transaction();
+  int fi_status, fi_transaction;
+  longint unsigned fi_value, fi_mask;
+  bit fi_test_reset;
+  always @(negedge clk) fi_test_reset <= (native_fi_status() & 4) != 0;
+  always @(posedge clk) begin
+    fi_status <= native_fi_status();
+    fi_value <= native_fi_value();
+    fi_mask <= native_fi_mask();
+    fi_transaction <= native_fi_transaction();
+  end
+`endif
   assign reset_ext = CurrState == STATE_TESTBENCH_RESET | CurrState == STATE_INIT_TEST |
                      CurrState == STATE_RESET_MEMORIES | CurrState == STATE_RESET_MEMORIES2 |
-                     CurrState == STATE_LOAD_MEMORIES | CurrState ==STATE_RESET_TEST;
+                     CurrState == STATE_LOAD_MEMORIES | CurrState ==STATE_RESET_TEST
+`ifdef CVW_NATIVE_FAULT
+                     | fi_test_reset
+`endif
+                     ;
   // this initialization is very expensive, only do it for coremark.
   assign ResetMem = (CurrState == STATE_RESET_MEMORIES | CurrState == STATE_RESET_MEMORIES2) & TEST == "coremark";
   assign LoadMem = CurrState == STATE_LOAD_MEMORIES;

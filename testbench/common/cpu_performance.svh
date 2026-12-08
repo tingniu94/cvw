@@ -63,6 +63,9 @@
   always @(posedge clk) begin : g3_observe
     bit host,all_done,all_drained;
     if(reset) begin
+`ifdef CVW_NATIVE_FAULT
+      if ((native_fi_status() & 4) == 0)
+`endif
       assert(!g3_started) else $fatal(1,"Reset aborts performance ROI");
       g3_seen_reset=1;
     end else if(g3_seen_reset&&!g3_trace_done) begin
@@ -86,6 +89,9 @@
 `ifdef CVW_DUAL_CORE
       $fdisplay(g3_guard_fd,"%0d,%0d,%b,%b,%b,%b,%b,%b,%b,%b,%b,%b,%b,%b,%b,%b,%b,%b,%0d,%b,%0d,%0d,%b,%b,%0d",g3_cycle,dut.lockstep_guard.output_backend.state,dut.lockstep_guard.A_req_valid,dut.lockstep_guard.B_req_valid,dut.pair_valid,dut.pair_ready,dut.match_valid,dut.match_ready,dual_auth,dual_accept,dual_complete,dut.response_pending,dut.A_rsp_capture,dut.B_rsp_capture,dut.A_complete,dut.B_complete,dut.A_pending_valid,dut.B_pending_valid,dual_owner,dut.lockstep_guard.output_backend.busy_gap,dual_peer,dual_backpressure,dut.lockstep_guard.fast_accept,dut.lockstep_guard.preview_match,
         dut.lockstep_guard.fast_accept ? dut.lockstep_guard.pair_seq : dual_owner);
+`ifdef CVW_NATIVE_FAULT
+      if ((native_fi_status() & 1) == 0)
+`endif
       assert(!dual_fault) else $fatal(1,"Unexpected Guard fault");
 `endif
       all_done=1;
