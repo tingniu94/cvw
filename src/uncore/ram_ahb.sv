@@ -47,7 +47,7 @@ module ram_ahb import cvw::*;  #(parameter cvw_t P,
   logic [P.XLEN/8-1:0]         ByteMask;
   logic [P.PA_BITS-1:0]        HADDRD, RamAddr;
   logic                        initTrans;
-  logic                        memwrite, memwriteD, memread;
+  logic                        memwrite, writePending, memwriteD, memread;
   logic                        nextHREADYRam;
   logic                        DelayReady;
 
@@ -57,17 +57,20 @@ module ram_ahb import cvw::*;  #(parameter cvw_t P,
   assign memwrite  = initTrans & HWRITE;
   assign memread   = initTrans & ~HWRITE;
 
-  flopenr #(1) memwritereg(HCLK, ~HRESETn, HREADY, memwrite, memwriteD);
+  flopenr #(1) memwritereg(HCLK, ~HRESETn, HREADY, memwrite, writePending);
+  // Hold the data owner through waits. Pulse the RAM port only on its
+  // completing edge; common reset cancels a pending transfer.
+  assign memwriteD = writePending & HREADY & HRESETn;
   flopenr #(P.PA_BITS)   haddrreg(HCLK, ~HRESETn, HREADY, HADDR, HADDRD);
 
   // Stall on a read after a write because the RAM can't take both addresses on the same cycle
-  assign nextHREADYRam = (~(memwriteD & memread)) & ~DelayReady;
+  assign nextHREADYRam = (~(writePending & memread)) & ~DelayReady;
   flopr #(1) readyreg(HCLK, ~HRESETn, nextHREADYRam, HREADYRam);
 
   assign HRESPRam = 1'b0; // OK
 
   // On writes or during a wait state, use address delayed by one cycle to sync RamAddr with HWDATA or hold stalled address
-  mux2 #(P.PA_BITS) adrmux(HADDR, HADDRD, memwriteD | ~HREADY, RamAddr);
+  mux2 #(P.PA_BITS) adrmux(HADDR, HADDRD, writePending | ~HREADY, RamAddr);
 
   // single-ported RAM
   ram1p1rwbe #(P.USE_SRAM, RANGE/8, P.XLEN, PRELOAD) memory(.clk(HCLK), .ce(1'b1),

@@ -17,6 +17,7 @@ module output_fork_tb;
   logic [2:0] gate_fault;
   logic authorized_dispatch,policy_reject,down_accept,down_complete,address_phase,data_phase,response_pending;
   ahb_lockstep_output #(.SEQ_WIDTH(8)) dut(
+    .start_ready(), .preview_data('0), .preview_strb('0),
     .preview_match(1'b0),.fast_response_ready(1'b0),.preview_addr('0),
     .preview_seq('0),.preview_write(1'b0),.preview_lock(1'b0),.preview_size('0),
     .preview_burst('0),.preview_trans('0),.preview_prot('0),.fast_release(),.fast_accept(),.*);

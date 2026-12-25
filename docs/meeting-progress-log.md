@@ -439,3 +439,68 @@ Problems & Solutions：run-001新TB IFUReqDelay階層誤寫，修正為ebufsmarb
 - 我在 WSL 重跑 Dirty Writeback Legacy 00／Optimized 11，Independent Replay 兩組 PASS。實測 1,647／1,038 Cycles、各 439 Retirement／Core、64 筆實體 RAM Write 與 20,480 Bytes 相符，Unauthorized／Duplicates 均為零。
 - 第一筆 0x80002000 Write INCR8 下游為 5,820→6,320／3,600→3,960 ps，Latency 50／36 Cycles。首筆 RAM Write 與 A/B 回覆相差 2／0 Cycles，下游 Write-to-Write Overlap 兩組均為零。 [Dirty 技術紀錄](ahb-dual-core-step3h-3.md)
 - 本人已手動完成三種架構的 Hello Wally、Replay、效能比較與 Read INCR8 GTKWave 觀察，並完成 Dirty 00／11 與真 RAM Array 驗證。我也從 WSL 執行 Native Fault Injection 並在 GTKWave 觀察 Core B HWDATA Bit 3、Reason 與 Gate Fault。Single Dirty Writeback、Mode 10、Mode 01 保留為 Codex 自動實驗。完整 F2b NOT_MET、實體 STA Pending，Timing Skew／Recovery 尚未完成。 [Hello 證據](ahb-dual-core-step3h-4.md) · [Fault 證據](ahb-dual-core-step3i-1.md)
+
+## 2026-12-10 — 教授意見（12/22 依研究者說明補記）
+
+研究 AHB Bus Pipeline Optimization，保留 CPU 五級 Pipeline 與獨立 Read Fast Path、Write Fast Response。評估 Core 提早檢查 Write Payload 或 AHB Controller Prepare／Precheck，以改善同 Burst Overlap。
+
+## 2026-12-22 — W0 唯讀可行性
+
+- 依指令核對 3H-2a 至 3H-4，回放真 CPU Dirty FST、CSV 和 RAM.we。Single 與 11 各 64 寫，含 A/B 共 192 筆 Pre 全符，下一拍可見 raw。8／8 與 36／40 cycles，寫對寫重疊 56／0。Dirty 745／1647／1038，差額 293=256+37。
+- Owner 分析 PASS。跨 Burst 另有 Read，已改按實體 ledger 驗 seq。優先提議 grant-qualified sideband，理論 8／12、每組重疊 7。F2b NOT_MET，STA、新路徑與 Recovery Pending。3I-1 已有部分人工注入，本次未執行 Build、Simulation 或注入。
+- HEAD 4ae526608796a02d882f4854ec2ef9fde43ce2ac，Git 狀態與 Diff 由本人管理。僅新增 [W0 技術紀錄](ahb-dual-core-write-pipeline-w0.md)、分析證據並追加本頁，供架構審查。等待 W1 授權。
+- [完整指令](../artifacts/ahb-lockstep-write-pipeline/w0-run-001/codex-prompt.md) · [完整回覆](../artifacts/ahb-lockstep-write-pipeline/w0-run-001/codex-summary.md) · [證據索引](../artifacts/ahb-lockstep-write-pipeline/w0-run-001/evidence-index.json)
+
+## 2026-12-22 — Step W1 Write Look-ahead RTL 與 No-Fault 驗證
+
+- 依 12/10 教授意見與 W0 結論，新增預設關閉的 ENABLE_WRITE_PIPELINE。只引出 LSU/EBU 資格化 Preview，在 Guard 完整比較、經 F1 授權，首筆保留原路徑，後續同拍完成舊 Owner、保存新資料。保留五級 CPU 和 AHB 兩階段。
+- 兩套實際 Controller/EBU 加共用 Uncore 的 Directed TB PASS。四組 FST／CSV 共 282 列，開啟後 Write 從 36／40 到 8／12，Startup 4、重疊 7，每側各 8 回覆、8 實體寫及回讀正確。Read 8／11。Legacy Write 50／56。兩組無 Preview 的 Uncore 回歸各 61 筆含 33 RAM 寫與 1 UART 寫。真 Top 與 3I-1 Native 介面 lint PASS。
+- rv32i 專用 Monitor 引用不存在的層級，改用一般 Top lint 通過。初版 VCD 解析漏更新值表，補齊並重播逐 Byte 核對。方案 B 留待 STA 決定。完整 F2b NOT_MET，W2 壓力驗證、真 CPU 效能與 STA Pending。未執行注入或 Recovery。
+- HEAD 4ae526608796a02d882f4854ec2ef9fde43ce2ac。保留原修改，Git 由本人管理。詳見 [技術報告及檔案清單](ahb-dual-core-write-pipeline-w1.md)、[完整指令](../artifacts/ahb-lockstep-write-pipeline/w1-run-001/codex-prompt.md)、[完整回覆](../artifacts/ahb-lockstep-write-pipeline/w1-run-001/codex-summary.md)、[證據](../artifacts/ahb-lockstep-write-pipeline/w1-run-001/evidence-index.json)。停在 W1，等待審查。
+
+## 2026-12-22 — W2 Write Look-ahead 異常驗證、額度中斷與續跑
+
+- 目標為維持 W1 零等待 8／12、7 次重疊並驗證錯誤隔離。分支 ahb-lockstep-step3、HEAD 4ae526608796a02d882f4854ec2ef9fde43ce2ac。W1 未 Commit，保留 W0/W1、tests/riscof/config.ini 及既有修改。Git 由本人管理，狀態保存在 start.status、resume-001/start.status、final.status。
+- 原 ram_ahb.sv 在 RAM_LATENCY=2 出現 8 完成、24 次 Port WE。將原等待暫存改為 writePending，以 HREADY 和 HRESETn 限定 memwriteD，重跑 8 完成、8 寫。未改 Guard、CPU 或 AHB Phase。新增 tests/ahb_lockstep/write_stress_tb.sv、run_write_stress.py 及 [W2 技術報告](ahb-dual-core-write-pipeline-w2.md)。
+- 額度中斷後沿用 w2-run-001。核對成功程序、Log、原始 FST 和未完成產物，保留 matrix1 的 Gate 時點與 ERROR TB 失敗、matrix2 的 131 案成功和早期寬度警告。續跑首輪 reset4 因 Reset 前半拍漏取失敗。增加 FST 半拍取樣後確認原本要求的 gate=2、回覆待送與 Owner 3。沒有取消 Assertions。
+- 最終 135 案、140 Epoch PASS。63 授權前、24 Late Raw、4 獨立 ERROR、5 Reset。740 接受、738 完成、兩端各 737 回覆與 701 次合法實體寫，差額為 Reset 取消。3B–H 舊 Directed、真 Uncore、Legacy Hello、3I-1 Native 回歸通過。3H-4 舊 15 組僅 Replay。Timeout 未實作，完整 F2b NOT_MET，W3、STA、Recovery Pending。停止等待審查。
+- 在 repo 根目錄執行 bash artifacts/ahb-lockstep-write-pipeline/w2-run-001/manual.sh 重現五案。[完整指令與續跑](../artifacts/ahb-lockstep-write-pipeline/w2-run-001/codex-prompt.md) · [完整回覆](../artifacts/ahb-lockstep-write-pipeline/w2-run-001/codex-summary.md) · [測試矩陣](../artifacts/ahb-lockstep-write-pipeline/w2-run-001/test-matrix.csv) · [證據與重現](../artifacts/ahb-lockstep-write-pipeline/w2-run-001/evidence-index.json)
+
+## 2026-12-23 — Step W3 真 CPU Performance 與 STA 盤點
+
+- 以相同 W2 RAM、rv64gc、凍結 ELF 與 3H-4 共同 ROI 重建 Single 與六種 Dual。分支 ahb-lockstep-step3，HEAD 4ae526608796a02d882f4854ec2ef9fde43ce2ac。保留 W1/W2 未提交修改及既有資料，未 Commit。
+- 21 組 No-Fault PASS。Single／110／111 的 Hello 為 11588／11702／11702，Read-heavy 為 584／689／689，Dirty 為 745／1038／814。全開 Dirty 每核 439 條，CPI 1.854、Stall 291，56 次實際同 Burst Write 重疊，64 次 RAM WE。差距為 Write 32、Read 37 拍。W1 四模式及 W2 135 案回歸通過。
+- 新增 Run 內 bench.py、trace.py、Replay、FST 及彙整工具以核對新 Write Overlap。保存缺 main、Monitor 開關、HRESP 層級與首筆 Valid 檢查修正紀錄。未改功能 RTL、原 TB 或程式。新增 [W3 報告與重現步驟](ahb-dual-core-write-pipeline-w3.md)。
+- 找到 Sky130 Library，缺合成及 STA 工具。先補三組同條件實體 Timing。完整 F2b NOT_MET，新版 Native 植錯、Timeout、Recovery、Rollback Pending。停止待審。
+- [完整指令](../artifacts/ahb-lockstep-write-pipeline/w3-run-001/codex-prompt.md) · [完整回覆](../artifacts/ahb-lockstep-write-pipeline/w3-run-001/codex-summary.md) · [測試紀錄與索引](../artifacts/ahb-lockstep-write-pipeline/w3-run-001/evidence-index.json) · [執行指令與 RC](../artifacts/ahb-lockstep-write-pipeline/w3-run-001/commands.log)
+
+## 2026-12-26 — W4 真雙核 Write Look-ahead ON 植錯
+
+教授安排 Synthesis、STA、Area、Fmax 留至後期，未執行或安裝 CAD。目標為確認 111 的 Native 傳播、授權隔離與 Late Raw 保護。分支 ahb-lockstep-step3、HEAD 4ae526608796a02d882f4854ec2ef9fde43ce2ac，保留 W1–W3 未提交修改，未 Commit。
+
+新增 [W4 技術報告](ahb-dual-core-write-pipeline-w4-native.md) 與 w4-native-run-001 的 VLT、C++、Runner、FST 檢查及 Ledger，原始 RTL、TB、3I-1 不變。重現用 bash artifacts/ahb-lockstep-write-pipeline/w4-native-run-001/manual.sh。OFF 814 cycles、每核 439 retired、56 次重疊、64 次 RAM WE。Native 24、Boundary 28 命中且隔離，另 1 Not Exercised。2684 次下游完成，188 次合法寫，錯誤寫入 0。舊 3I-1 18 PASS、2 未命中，Synthetic 135 案通過。彙整器少計兩案導致總數檢查失敗，改驗完整集合，保留失敗證據。真核 Skew、硬體 Timeout、Recovery、Rollback Pending，完整 F2b NOT_MET。待審查合法延遲方案，未進 W5。
+
+[完整指令](../artifacts/ahb-lockstep-write-pipeline/w4-native-run-001/codex-prompt.md) · [完整回覆](../artifacts/ahb-lockstep-write-pipeline/w4-native-run-001/codex-summary.md) · [手動說明](../artifacts/ahb-lockstep-write-pipeline/w4-native-run-001/fault-config.md) · [證據索引](../artifacts/ahb-lockstep-write-pipeline/w4-native-run-001/evidence-index.json)
+
+## 2026-12-26 — W5-0 First-beat Startup Latency Design Analysis
+
+- Branch ahb-lockstep-step3，HEAD 4ae526608796a02d882f4854ec2ef9fde43ce2ac。Git 由本人管理。保留 W1–W4 工作區及所有舊產物。根目錄無 AGENTS.md。新增技術報告、Run 證據及本段。唯讀分析，無功能 RTL 修改、Simulation、STA 或 Commit。
+- 六份 W3 FST 核對 184 個 Burst 和四個 UART 樣本。Read 首筆 3 cycles 啟動、4 cycles 至 Response，Write 4/5。Read-heavy 35×3=105，Dirty 32+39−2=69。24 個首筆 Pre/Mask 與 Raw 一致但 Valid 全 0。初次核對 W4 誤計 53 列，另含 No-Fault，修正為 54 列。額外資格檢查將 0x0 誤作十進位字串 0，改按數值解析後通過。
+- 建議 R1，先限空閒零等待 RAM INCR8。理論 Read-heavy 619、Dirty 792。C345/704 舊 Owner 同緣完成先保留 Saved。Write 必須保留四個首筆 Raw Fault 零寫入，後續評估 T2。W5-1 驗收含 52 個命中案、56 WW、64 WE、真核 Skew。Timeout、Rollback、Recovery、真核 Skew、Synthesis、STA、Area、Fmax Pending，完整 F2b NOT_MET。停止待審。
+- [技術報告](ahb-dual-core-write-pipeline-w5-0.md) · [完整指令](../artifacts/ahb-lockstep-write-pipeline/w5-0-run-001/codex-prompt.md) · [Codex 回覆](../artifacts/ahb-lockstep-write-pipeline/w5-0-run-001/codex-summary.md) · [執行命令](../artifacts/ahb-lockstep-write-pipeline/w5-0-run-001/commands.log) · [Evidence Index](../artifacts/ahb-lockstep-write-pipeline/w5-0-run-001/evidence-index.json)
+
+## 2026-12-26 — W5-1 R1 First-beat Read Fast Path
+
+Branch ahb-lockstep-step3，HEAD 4ae526608796a02d882f4854ec2ef9fde43ce2ac。未找到 AGENTS.md。Git 由使用者管理，保留既有工作區，未 Commit。ENABLE_READ_START 預設 OFF。R1 用 Live Read Compare 和原 F1 同緣保存 Owner Q。初版 UNOPTFLAT 改以獨立 idle qualification 解決，修正 OFF 專用測點及 ERROR Driver，保留失敗資料。
+
+Verilator 5.036 重新 Build、Lint、Simulation。79/84 個 Read Burst 使用 R1，Startup 1 cycle，Response 2 cycles，8/9 cycles，7 次 Overlap。Read-heavy C0–C9 為 230–320 ps。Hello 11702→11646，Read-heavy 689→619，Dirty 814→792。Dirty 保留 56 WW、64 WE、20,480 bytes 一致。Directed ON 88、OFF 84，W1 四模式，W2 各 135 案，W4 各 52 命中及 1 未命中，3I-1 每組 9 PASS、1 未命中。另有真 CPU 首筆 HADDR/HPROT 4 案通過。真核 Skew、Timeout、Rollback、Recovery 及實體分析 Pending，完整 F2b NOT_MET。停止待審。
+
+[技術報告](ahb-dual-core-write-pipeline-w5-1.md) · [codex-prompt.md](../artifacts/ahb-lockstep-write-pipeline/w5-1-run-001/codex-prompt.md) · [codex-summary.md](../artifacts/ahb-lockstep-write-pipeline/w5-1-run-001/codex-summary.md) · [commands.log](../artifacts/ahb-lockstep-write-pipeline/w5-1-run-001/commands.log) · [file-change-summary.md](../artifacts/ahb-lockstep-write-pipeline/w5-1-run-001/file-change-summary.md) · [timing-diagram.svg](../artifacts/ahb-lockstep-write-pipeline/w5-1-run-001/timing-diagram.svg) · [regression.csv](../artifacts/ahb-lockstep-write-pipeline/w5-1-run-001/regression.csv) · [performance-summary.csv](../artifacts/ahb-lockstep-write-pipeline/w5-1-run-001/performance-summary.csv) · [evidence-index.json](../artifacts/ahb-lockstep-write-pipeline/w5-1-run-001/evidence-index.json)
+
+## 2026-12-26 — W5-2 T2 Write First-beat Startup Optimization
+
+Branch ahb-lockstep-step3，HEAD 4ae526608796a02d882f4854ec2ef9fde43ce2ac。保留原工作區與舊證據，未 Commit。根目錄無 AGENTS.md，僅子專案有。ENABLE_WRITE_START 預設 OFF，U 保存 Grant 與控制，U+1 比對 Raw 並由 F1 授權。修改 Guard、Ingress、Dual Ingress、SoC、Testbench 及相關 TB 共 11 檔。
+
+Verilator 5.036 重新 Build。111RT Dirty 776 cycles，8/8 Write 使用 T2，Startup 2、回覆 3、8/10，56 WW、64 WE、20,480 bytes 相符。Hello 11646，Read-heavy 619。111T Dirty 798。C321–331 為 3440–3540 ps。W1 四模式、W2 各 135 案、W3 十組、W4 各 52 命中、R1 各 4 真核 Read Fault、3I-1 三組通過。首筆 Raw 四案零 WE。修正 Trace、Replay、Intent 與 Build Runner，原始失敗檔保留。真核 Skew、Timeout、Rollback、Recovery、實體分析 Pending，F2b NOT_MET。停止待審。
+
+[技術報告](ahb-dual-core-write-pipeline-w5-2.md) · [codex-prompt.md](../artifacts/ahb-lockstep-write-pipeline/w5-2-run-001/codex-prompt.md) · [codex-summary.md](../artifacts/ahb-lockstep-write-pipeline/w5-2-run-001/codex-summary.md) · [commands.log](../artifacts/ahb-lockstep-write-pipeline/w5-2-run-001/commands.log) · [file-change-summary.md](../artifacts/ahb-lockstep-write-pipeline/w5-2-run-001/file-change-summary.md) · [timing-diagram.svg](../artifacts/ahb-lockstep-write-pipeline/w5-2-run-001/timing-diagram.svg) · [regression.csv](../artifacts/ahb-lockstep-write-pipeline/w5-2-run-001/regression.csv) · [performance-summary.csv](../artifacts/ahb-lockstep-write-pipeline/w5-2-run-001/performance-summary.csv) · [evidence-index.json](../artifacts/ahb-lockstep-write-pipeline/w5-2-run-001/evidence-index.json)

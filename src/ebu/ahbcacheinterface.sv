@@ -46,6 +46,7 @@ module ahbcacheinterface import cvw::*; #(
   // bus interface buses
   input  logic [P.AHBW-1:0]     HRDATA,                  // AHB read data
   output logic [P.PA_BITS-1:0]  HADDR,                   // AHB address
+  output logic [P.AHBW+P.AHBW/8:0] WritePreview, // {valid, address-phase data, byte mask}
   output logic [P.AHBW-1:0]     HWDATA,                  // AHB write data
   output logic [P.AHBW/8-1:0]   HWSTRB,                  // AHB byte mask
 
@@ -115,9 +116,16 @@ module ahbcacheinterface import cvw::*; #(
 
   if (READ_ONLY_CACHE) begin
     assign HWSTRB = '0;
+    assign WritePreview = '0;
   end else begin // compute byte mask for AHB transaction based on size and address.  AHBW may be different than LLEN
     logic [P.AHBW/8-1:0]          BusByteMaskM;                           // Byte enables within a word. For cache request all 1s
 
+    logic preview_valid;
+    assign preview_valid = HRESETn && !Flush && !BusAtomic && !BusCMOZero &&
+      CacheableOrFlushCacheM && SelBusBeat && HWRITE && HTRANS==2'b11 &&
+      HBURST==3'b101 && BEATSPERLINE==8 && |BeatCount &&
+      BeatCount==HADDR[$clog2(P.AHBW/8)+:AHBWLOGBWPL];
+    assign WritePreview = {preview_valid, PreHWDATA, BusByteMaskM};
     swbytemask #(P.AHBW) busswbytemask(.Size(HSIZE), .Adr(HADDR[$clog2(P.AHBW/8)-1:0]), .ByteMask(BusByteMaskM), .ByteMaskExtended());
     flopen #(P.AHBW/8) HWSTRBReg(HCLK, HREADY, BusByteMaskM[P.AHBW/8-1:0], HWSTRB);
   end

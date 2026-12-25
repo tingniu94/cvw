@@ -37,6 +37,8 @@ module controller_gate_tb;
   logic a_complete,b_complete,a_capture,b_capture;
   logic [63:0] pairing_wait_cycles,a_peer_wait_cycles,b_peer_wait_cycles,pair_backpressure_cycles,paired_requests;
   ahb_lockstep_guard #(.ADDR_WIDTH(AW),.DATA_WIDTH(DW),.STRB_WIDTH(SW),.SEQ_WIDTH(32),.ENABLE_INCR8(1)) dut(
+    .A_grant(2'b10), .B_grant(2'b10),
+    .A_WritePreview('0), .B_WritePreview('0),
     .HCLK,.HRESETn,
     .A_HADDR(addr[0]),
     .A_HWDATA(wd[0]),
@@ -88,6 +90,7 @@ module controller_gate_tb;
     assign lock[g]=0;assign prot[g]=3;
     ahbcacheinterface #(.P(P),.BEATSPERLINE(8),.AHBWLOGBWPL(3),.LINELEN(512),
       .LLENPOVERAHBW(P.LLEN/P.AHBW),.READ_ONLY_CACHE(RO)) controller(
+    .WritePreview(),
       .HCLK,.HRESETn,.HREADY(ready[g]),.HTRANS(trans[g]),.HWRITE(wr[g]),
       .HSIZE(size[g]),.HBURST(burst[g]),.HRDATA(rd[g]),.HADDR(addr[g]),
       .HWDATA(wd[g]),.HWSTRB(strb[g]),.CacheBusAdr(base[g]),

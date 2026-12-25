@@ -21,7 +21,7 @@ module ahb_lockstep_ingress #(
   output logic [DATA_WIDTH-1:0]     HRDATA,
   output logic                      HREADY, HRESP,
   // Internal saved-request port, not another Core-facing bus protocol.
-  output logic                      pending_valid, req_valid,
+  output logic                      pending_valid, req_valid, capturing_data,
   input  logic                      req_ready,
   output logic [SEQ_WIDTH-1:0]      req_seq,
   output logic [ADDR_WIDTH-1:0]     req_addr,
@@ -51,6 +51,7 @@ module ahb_lockstep_ingress #(
   assign HRESP = HRESETn && ((state == ERROR_1) || (state == ERROR_2));
   assign HRDATA = fast_release ? rsp_rdata : rsp_data_q;
   assign pending_valid = HRESETn && (state != EMPTY);
+  assign capturing_data = HRESETn && (state == CAPTURE_DATA);
   assign req_valid = HRESETn && (state == OFFER);
   assign rsp_ready = HRESETn && (state == WAIT_RESPONSE);
 
@@ -93,7 +94,7 @@ module ahb_lockstep_ingress #(
           // data exactly once, regardless of CURRENT HWRITE or HTRANS.
           req_wdata <= HWDATA;
           req_wstrb <= HWSTRB;
-          state <= OFFER;
+          state <= fast_claim ? WAIT_RESPONSE : OFFER;
         end
         OFFER: begin
           if (req_ready) state <= WAIT_RESPONSE;

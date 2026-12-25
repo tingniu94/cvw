@@ -3,10 +3,12 @@
 module ahb_lockstep_guard #(
   parameter integer ADDR_WIDTH=56,DATA_WIDTH=64,
   parameter integer STRB_WIDTH=DATA_WIDTH/8,SEQ_WIDTH=32,
-  parameter bit ENABLE_INCR8=0, ENABLE_READ_PIPELINE=0, ENABLE_WRITE_FAST_RESPONSE=0,
+  parameter bit ENABLE_WRITE_START=0, ENABLE_READ_START=0, ENABLE_INCR8=0, ENABLE_READ_PIPELINE=0, ENABLE_WRITE_FAST_RESPONSE=0, ENABLE_WRITE_PIPELINE=0,
   parameter logic [ADDR_WIDTH-1:0] RAM_BASE='0, RAM_MASK='0
 )(
   input logic HCLK, HRESETn,
+  input logic [1:0] A_grant,B_grant,
+  input logic [DATA_WIDTH+STRB_WIDTH:0] A_WritePreview,B_WritePreview,
   input logic [ADDR_WIDTH-1:0] A_HADDR,
   input logic [DATA_WIDTH-1:0] A_HWDATA,
   input logic [STRB_WIDTH-1:0] A_HWSTRB,
@@ -70,7 +72,169 @@ module ahb_lockstep_guard #(
     a_req_seq==owner_seq && b_req_seq==owner_seq;
   // Reads have no write payload. Capture any non-bypassed upstream address
   // normally so the registered comparator preserves exact fault reasons.
-  assign preview_match=ENABLE_READ_PIPELINE && A_HTRANS[1] && B_HTRANS[1] &&
+  logic read_preview_match,write_preview_match,check_preview,preview_owner;
+  logic [10:0] saved_reason,preview_reason,sticky_reason;
+  logic [DATA_WIDTH-1:0] pre_data_a,pre_data_b;
+  logic [STRB_WIDTH-1:0] pre_mask_a,pre_mask_b;
+  logic valid_a,valid_b;
+  assign {valid_a,pre_data_a,pre_mask_a}=A_WritePreview;
+  assign {valid_b,pre_data_b,pre_mask_b}=B_WritePreview;
+  // Old response credit is independent of the new comparison.
+  logic start_ready,start_check,start_match,start_claim,saved_match_valid;
+  logic [10:0] start_reason;
+  request_t command;
+
+  // Both addresses must be accepted on this edge. Never feed the decision
+  // back into upstream HREADY. A skewed side keeps its ordinary saved token.
+  assign start_check=ENABLE_READ_START && ENABLE_INCR8 && ENABLE_READ_PIPELINE &&
+    DATA_WIDTH==64 && start_ready && raw_pair_ready && !fault_valid &&
+    !A_pending_valid && !B_pending_valid && A_HREADY && B_HREADY &&
+    A_HTRANS[1] && B_HTRANS[1] && (!A_HWRITE || !B_HWRITE);
+  always_comb begin
+    start_reason='0;
+    if(start_check) begin
+      start_reason[0]=A_HADDR!=B_HADDR;
+      start_reason[1]=A_HWRITE!=B_HWRITE;
+      start_reason[2]=A_HSIZE!=B_HSIZE;
+      start_reason[3]=A_HBURST!=B_HBURST;
+      start_reason[4]=A_HPROT!=B_HPROT;
+      start_reason[5]=A_HTRANS!=B_HTRANS;
+      start_reason[6]=A_HMASTLOCK!=B_HMASTLOCK;
+      start_reason[9]=a_next_seq!=pair_seq || b_next_seq!=pair_seq;
+      start_reason[10]=A_grant!=B_grant;
+    end
+  end
+  assign start_match=start_check && start_reason==0 && read_preview_match &&
+    A_HTRANS==2'b10 && A_HBURST==3'b101 && A_HSIZE==3 && !A_HMASTLOCK &&
+    A_HADDR[5:0]==0 && (A_HADDR & ~RAM_MASK)==RAM_BASE &&
+    ((A_HADDR | ADDR_WIDTH'(63)) & ~RAM_MASK)==RAM_BASE &&
+    ((A_grant==2'b01 && A_HPROT==4'h2) || (A_grant==2'b10 && A_HPROT==4'h3));
+  // U records the eligibility of this pair of accepted Write addresses.
+  // The Ingress slots hold the controls until their Raw data phase at U+1.
+  logic write_start_q, write_start_match, write_start_claim;
+  logic A_capturing_data, B_capturing_data;
+  logic [1:0] grant_a_q, grant_b_q;
+  logic [10:0] write_start_reason;
+  wire write_start_candidate=ENABLE_WRITE_START && ENABLE_INCR8 &&
+    ENABLE_WRITE_PIPELINE && ENABLE_WRITE_FAST_RESPONSE && DATA_WIDTH==64 &&
+    start_ready && raw_pair_ready && !fault_valid && !A_pending_valid && !B_pending_valid &&
+    A_HREADY && B_HREADY && A_HTRANS[1] && B_HTRANS[1] && A_HWRITE && B_HWRITE;
+
+  always_ff @(posedge HCLK or negedge HRESETn)
+    if(!HRESETn) begin
+      write_start_q<=0;
+      grant_a_q<='0;
+      grant_b_q<='0;
+    end else begin
+      write_start_q<=write_start_candidate;
+      if(write_start_candidate) begin
+        grant_a_q<=A_grant;
+        grant_b_q<=B_grant;
+      end
+    end
+
+  // A new address may already be visible. Compare saved controls only,
+  // and sample the actual data lanes of the two pending Write owners.
+  always_comb begin
+    write_start_reason='0;
+    if(write_start_q && A_capturing_data && B_capturing_data) begin
+      write_start_reason[0]=paired_a.addr!=paired_b.addr;
+      write_start_reason[1]=paired_a.write!=paired_b.write;
+      write_start_reason[2]=paired_a.size!=paired_b.size;
+      write_start_reason[3]=paired_a.burst!=paired_b.burst;
+      write_start_reason[4]=paired_a.prot!=paired_b.prot;
+      write_start_reason[5]=paired_a.trans!=paired_b.trans;
+      write_start_reason[6]=paired_a.lock!=paired_b.lock;
+      write_start_reason[7]=A_HWDATA!=B_HWDATA;
+      write_start_reason[8]=A_HWSTRB!=B_HWSTRB;
+      write_start_reason[9]=a_req_seq!=pair_seq || b_req_seq!=pair_seq ||
+        a_next_seq!=pair_seq+1'b1 || b_next_seq!=pair_seq+1'b1;
+      write_start_reason[10]=grant_a_q!=grant_b_q;
+    end
+  end
+  assign write_start_match=write_start_q && A_capturing_data && B_capturing_data &&
+    start_ready && raw_pair_ready && !fault_valid && write_start_reason==0 &&
+    grant_a_q==2'b10 && grant_b_q==2'b10 && paired_a.prot==4'h3 &&
+    paired_a.write && paired_a.trans==2'b10 && paired_a.burst==3'b101 &&
+    paired_a.size==3 && !paired_a.lock && (&A_HWSTRB) && (&B_HWSTRB) &&
+    paired_a.addr[5:0]==0 && (paired_a.addr & ~RAM_MASK)==RAM_BASE &&
+    ((paired_a.addr | ADDR_WIDTH'(63)) & ~RAM_MASK)==RAM_BASE;
+  assign write_start_claim=write_start_match && authorized_dispatch;
+  assign match_valid=saved_match_valid || start_match || write_start_match;
+  assign start_claim=start_match && authorized_dispatch;
+  always_comb begin
+    command=saved_a;
+    if(write_start_match) begin
+      command=paired_a;
+      command.wdata=A_HWDATA;
+      command.wstrb=A_HWSTRB;
+    end
+    if(start_match) begin
+      command='0;
+      command.seq=pair_seq;
+      command.addr=A_HADDR;
+      command.size=A_HSIZE;
+      command.burst=A_HBURST;
+      command.prot=A_HPROT;
+      command.trans=A_HTRANS;
+    end
+  end
+  if(ENABLE_WRITE_START) begin : write_start_checks
+    assert property (@(posedge HCLK) disable iff(!HRESETn)
+      write_start_match |-> write_start_claim && !pair_valid && !saved_match_valid &&
+        !start_claim && !fast_accept && !down_accept && !A_HREADY && !B_HREADY);
+    assert property (@(posedge HCLK) disable iff(!HRESETn)
+      write_start_claim |=> address_phase && owner_seq==$past(pair_seq) &&
+        pair_seq==$past(pair_seq)+1'b1 && A_rsp_ready && B_rsp_ready &&
+        a_req_seq==owner_seq && b_req_seq==owner_seq &&
+        M_HADDR==$past(paired_a.addr) && M_HWDATA==$past(A_HWDATA) &&
+        M_HWSTRB==$past(A_HWSTRB) && !A_complete && !B_complete);
+    assert property (@(posedge HCLK) disable iff(!HRESETn)
+      (|write_start_reason) |=> fault_valid && !authorized_dispatch && !down_accept);
+  end
+  if(ENABLE_READ_START) begin : start_checks
+    assert property (@(posedge HCLK) disable iff(!HRESETn)
+      start_match |-> start_claim && !pair_valid && !fast_accept && !down_accept && !saved_match_valid);
+    assert property (@(posedge HCLK) disable iff(!HRESETn)
+      start_claim |=> owner_seq==$past(pair_seq) && a_req_seq==owner_seq && b_req_seq==owner_seq &&
+        A_rsp_ready && B_rsp_ready && address_phase && !A_complete && !B_complete);
+    assert property (@(posedge HCLK) disable iff(!HRESETn)
+      (|start_reason) |=> fault_valid && !authorized_dispatch && !down_accept);
+  end
+
+  assign check_preview=ENABLE_WRITE_PIPELINE && fast_release && M_HWRITE &&
+    M_HBURST==5 && valid_a && valid_b && A_HTRANS[1] && B_HTRANS[1];
+  always_comb begin
+    preview_reason='0;
+    if(check_preview) begin
+      preview_reason[0]=A_HADDR!=B_HADDR;
+      preview_reason[1]=A_HWRITE!=B_HWRITE;
+      preview_reason[2]=A_HSIZE!=B_HSIZE;
+      preview_reason[3]=A_HBURST!=B_HBURST;
+      preview_reason[4]=A_HPROT!=B_HPROT;
+      preview_reason[5]=A_HTRANS!=B_HTRANS;
+      preview_reason[6]=A_HMASTLOCK!=B_HMASTLOCK;
+      preview_reason[7]=pre_data_a!=pre_data_b;
+      preview_reason[8]=pre_mask_a!=pre_mask_b;
+      preview_reason[9]=a_next_seq!=pair_seq || b_next_seq!=pair_seq || pair_seq!=owner_seq+1'b1;
+    end
+    // Late raw pins are diagnostic only. The RAM consumes the saved Q.
+    if(preview_owner) begin
+      preview_reason[7] |= A_HWDATA!=M_HWDATA || B_HWDATA!=M_HWDATA;
+      preview_reason[8] |= A_HWSTRB!=M_HWSTRB || B_HWSTRB!=M_HWSTRB;
+    end
+  end
+  always_ff @(posedge HCLK or negedge HRESETn)
+    if(!HRESETn) begin sticky_reason<='0; preview_owner<=0; end
+    else begin
+      sticky_reason<=sticky_reason | preview_reason | start_reason | write_start_reason;
+      if(down_complete) preview_owner<=fast_accept && M_HWRITE;
+    end
+  assign compare_fault_reason=saved_reason | sticky_reason;
+  assign write_preview_match=check_preview && preview_reason==0 && A_HWRITE &&
+    A_HTRANS==2'b11 && A_HBURST==5 && A_HSIZE==3'($clog2(STRB_WIDTH)) && &pre_mask_a;
+  assign preview_match=read_preview_match || write_preview_match;
+  assign read_preview_match=ENABLE_READ_PIPELINE && A_HTRANS[1] && B_HTRANS[1] &&
     a_next_seq==pair_seq && b_next_seq==pair_seq && !A_HWRITE &&
     {A_HADDR,A_HWRITE,A_HSIZE,A_HBURST,A_HPROT,A_HTRANS,A_HMASTLOCK} ==
     {B_HADDR,B_HWRITE,B_HSIZE,B_HBURST,B_HPROT,B_HTRANS,B_HMASTLOCK};
@@ -82,7 +246,17 @@ module ahb_lockstep_guard #(
     assert property (@(posedge HCLK) disable iff(!HRESETn)
       fast_accept |-> A_HREADY && B_HREADY && !fault_valid && !pair_valid);
   end
-  assign fault_valid=cmp_fault||(gate_fault!=0);
+  if(ENABLE_WRITE_PIPELINE) begin : write_claim_checks
+    assert property (@(posedge HCLK) disable iff(!HRESETn)
+      fast_accept && M_HWRITE |-> write_preview_match && fast_release &&
+        A_HREADY && B_HREADY && A_complete && B_complete && M_HREADY &&
+        !M_HRESP && A_WritePreview==B_WritePreview && pair_seq==owner_seq+1'b1);
+    assert property (@(posedge HCLK) disable iff(!HRESETn)
+      (|preview_reason) |-> !fast_accept && !down_accept);
+    assert property (@(posedge HCLK) disable iff(!HRESETn)
+      (|sticky_reason) |-> fault_valid && !authorized_dispatch && !down_accept);
+  end
+  assign fault_valid=(|sticky_reason)||cmp_fault||(gate_fault!=0);
   assign pair_ready=raw_pair_ready&&!fault_valid;
   assign A_complete=HRESETn&&A_pending_valid&&A_HREADY;
   assign B_complete=HRESETn&&B_pending_valid&&B_HREADY;
@@ -90,7 +264,8 @@ module ahb_lockstep_guard #(
   assign B_rsp_capture=B_rsp_valid&&B_rsp_ready;
   ahb_lockstep_dual_ingress #(.ADDR_WIDTH(ADDR_WIDTH),.DATA_WIDTH(DATA_WIDTH),
     .STRB_WIDTH(STRB_WIDTH),.SEQ_WIDTH(SEQ_WIDTH)) ingress_pair(
-    .HCLK,.HRESETn,.fast_release,.fast_claim(fast_accept),
+    .HCLK,.HRESETn,.fast_release,.fast_claim(fast_accept || start_claim || write_start_claim),
+    .A_capturing_data,.B_capturing_data,
     .a_next_seq,.b_next_seq,.a_req_seq,.b_req_seq,
     .A_HADDR,
     .A_HWDATA,
@@ -193,27 +368,27 @@ module ahb_lockstep_guard #(
     .saved_b_lock(saved_b.lock),
     .saved_b_wdata(saved_b.wdata),
     .saved_b_wstrb(saved_b.wstrb),
-    .match_valid,.match_ready,.fault_valid(cmp_fault),
-    .fault_reason(compare_fault_reason),.result_seq
+    .match_valid(saved_match_valid),.match_ready,.fault_valid(cmp_fault),
+    .fault_reason(saved_reason),.result_seq
   );
   ahb_lockstep_output #(.ADDR_WIDTH(ADDR_WIDTH),.DATA_WIDTH(DATA_WIDTH),
     .STRB_WIDTH(STRB_WIDTH),.SEQ_WIDTH(SEQ_WIDTH),.ENABLE_INCR8(ENABLE_INCR8),
-    .ENABLE_READ_PIPELINE(ENABLE_READ_PIPELINE),.ENABLE_WRITE_FAST_RESPONSE(ENABLE_WRITE_FAST_RESPONSE),
+    .ENABLE_WRITE_PIPELINE(ENABLE_WRITE_PIPELINE),.ENABLE_READ_PIPELINE(ENABLE_READ_PIPELINE),.ENABLE_WRITE_FAST_RESPONSE(ENABLE_WRITE_FAST_RESPONSE),
     .RAM_BASE(RAM_BASE),.RAM_MASK(RAM_MASK)) output_backend(
-    .HCLK,.HRESETn,.inhibit(cmp_fault),.match_valid,.match_ready,.match_seq(result_seq),
+    .HCLK,.HRESETn,.preview_data(pre_data_a),.preview_strb(pre_mask_a),.inhibit(cmp_fault || (|sticky_reason)),.match_valid,.match_ready,.start_ready,.match_seq((start_match || write_start_match) ? pair_seq : result_seq),
     .fast_release,.fast_accept,.fast_response_ready,.preview_match,
     .preview_seq(pair_seq),.preview_addr(A_HADDR),.preview_write(A_HWRITE),
     .preview_lock(A_HMASTLOCK),.preview_size(A_HSIZE),.preview_burst(A_HBURST),
     .preview_trans(A_HTRANS),.preview_prot(A_HPROT),
-    .cmd_addr(saved_a.addr),
-    .cmd_write(saved_a.write),
-    .cmd_lock(saved_a.lock),
-    .cmd_size(saved_a.size),
-    .cmd_burst(saved_a.burst),
-    .cmd_trans(saved_a.trans),
-    .cmd_prot(saved_a.prot),
-    .cmd_wdata(saved_a.wdata),
-    .cmd_wstrb(saved_a.wstrb),
+    .cmd_addr(command.addr),
+    .cmd_write(command.write),
+    .cmd_lock(command.lock),
+    .cmd_size(command.size),
+    .cmd_burst(command.burst),
+    .cmd_trans(command.trans),
+    .cmd_prot(command.prot),
+    .cmd_wdata(command.wdata),
+    .cmd_wstrb(command.wstrb),
     .M_HADDR,.M_HWDATA,.M_HWSTRB,.M_HWRITE,.M_HMASTLOCK,
     .M_HSIZE,.M_HBURST,.M_HPROT,.M_HTRANS,.M_HRDATA,.M_HREADY,.M_HRESP,
     .A_rsp_valid,.B_rsp_valid,.A_rsp_ready,.B_rsp_ready,.rsp_rdata(saved_rsp_rdata),.rsp_resp,

@@ -2,7 +2,7 @@
 // F1 validator shared by saved commands and an atomic read continuation.
 module ahb_lockstep_burst_context #(
   parameter integer ADDR_WIDTH=56, DATA_WIDTH=64,
-  parameter bit ENABLE_INCR8=0
+  parameter bit ENABLE_INCR8=0, ENABLE_WRITE_PIPELINE=0
 )(
   input logic HCLK,HRESETn,
   input logic cmd_valid,consumer_ready,
@@ -65,7 +65,7 @@ module ahb_lockstep_burst_context #(
               (fast_accept && !(down_accept && down_complete && continuation_legal));
   end
   assign continuation_legal=(phase==DATA) && burst_active && (accepted_count<8) &&
-    !saved_write && !fault && !compare_fault && (reasons==0);
+    (!saved_write || ENABLE_WRITE_PIPELINE) && !fault && !compare_fault && (reasons==0);
   assign cmd_ready=HRESETn && !fault && (phase==READY) && consumer_ready && (events==0);
   assign authorized=cmd_valid && cmd_ready && (reasons==0);
   assign rejected=cmd_valid && cmd_ready && (reasons!=0);

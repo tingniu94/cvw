@@ -728,6 +728,15 @@ module testbench;
   localparam bit TB_WRITE_FAST_RESPONSE=0;
 `endif
   wallylockstepsoc #(.P(P), .ENABLE_READ_PIPELINE(TB_READ_PIPELINE),
+`ifdef CVW_WRITE_START
+                    .ENABLE_WRITE_START(1'b1),
+`endif
+`ifdef CVW_READ_START
+                    .ENABLE_READ_START(1'b1),
+`endif
+`ifdef CVW_WRITE_PIPELINE
+                    .ENABLE_WRITE_PIPELINE(1'b1),
+`endif
                     .ENABLE_WRITE_FAST_RESPONSE(TB_WRITE_FAST_RESPONSE)) dut(
     .fault_valid(dual_fault),.compare_fault_reason(dual_compare_reason),.gate_fault(dual_gate_reason),
     .owner_seq(dual_owner),.authorized_dispatch(dual_auth),.down_accept(dual_accept),.down_complete(dual_complete),

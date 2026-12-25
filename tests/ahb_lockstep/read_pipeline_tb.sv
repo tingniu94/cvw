@@ -2,6 +2,7 @@
 // Full Guard AHB driver and edge trace for independent owner replay.
 module read_pipeline_tb;
   parameter integer AW=56,DW=64,SW=DW/8;
+  parameter bit T2=0, R1=0, R1_TESTS=0;
   parameter bit PIPE=1, WRITE_FAST=0;
   parameter bit BOUNDARY_TESTS=0, WRITE_TESTS=0;
   localparam logic [31:0] WAIT_SEED=32'h73b1_a840;
@@ -36,8 +37,20 @@ module read_pipeline_tb;
   logic down_accept,down_complete,address_phase,data_phase,response_pending;
   logic a_complete,b_complete,a_capture,b_capture;
   logic [63:0] pairing_wait_cycles,a_peer_wait_cycles,b_peer_wait_cycles,pair_backpressure_cycles,paired_requests;
-  ahb_lockstep_guard #(.ADDR_WIDTH(AW),.DATA_WIDTH(DW),.STRB_WIDTH(SW),.SEQ_WIDTH(8),.ENABLE_INCR8(1),
+  logic [1:0] grant_override[2];
+  logic [1:0] grant[2];
+  for(genvar i=0;i<2;i++)
+    assign grant[i]=grant_override[i]!=0 ? grant_override[i] : prot[i][0] ? 2'b10 : 2'b01;
+  bit write_tests_active;
+  logic [DW+SW:0] preview[2];
+  for(genvar j=0;j<2;j++) begin
+    assign preview[j]={T2 && write_tests_active && wr[j] && trans[j]==3,plan[j][upstream_index[j]].data,
+                       plan[j][upstream_index[j]].strb};
+  end
+  ahb_lockstep_guard #(.ENABLE_WRITE_START(T2),.ENABLE_WRITE_PIPELINE(T2),.ENABLE_READ_START(R1),.ADDR_WIDTH(AW),.DATA_WIDTH(DW),.STRB_WIDTH(SW),.SEQ_WIDTH(8),.ENABLE_INCR8(1),
     .ENABLE_READ_PIPELINE(PIPE),.ENABLE_WRITE_FAST_RESPONSE(WRITE_FAST),.RAM_BASE(BASE),.RAM_MASK(AW'(32'h07ff_ffff))) dut(
+    .A_grant(grant[0]), .B_grant(grant[1]),
+    .A_WritePreview(preview[0]), .B_WritePreview(preview[1]),
     .HCLK,.HRESETn,
     .A_HADDR(addr[0]),
     .A_HWDATA(wd[0]),
@@ -80,7 +93,7 @@ module read_pipeline_tb;
   int waits[32],error_beat=-1;
   bit stop_slave;
   logic [DW-1:0] memory[256];
-  int trace_fd;
+  int trace_fd, start_fd, write_fd;
   int cycle;
   string scenario;
   int upstream_index[2],delivered[2];
@@ -125,6 +138,16 @@ module read_pipeline_tb;
       size[0],size[1],M_HSIZE,prot[0],prot[1],M_HPROT,lock[0],lock[1],M_HMASTLOCK,
       slave_write && slave_pending && M_HREADY && !M_HRESP,
       req_valid[0],req_valid[1],pair_valid&&pair_ready,match_valid,a_capture,b_capture);
+    if(T2)
+      $fdisplay(write_fd,"%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d",cycle,
+        dut.write_start_q,dut.write_start_claim,dut.write_start_reason,
+        dut.A_capturing_data,dut.B_capturing_data,dut.grant_a_q,dut.grant_b_q,
+        dut.output_backend.start_ready);
+    if(R1_TESTS)
+      $fdisplay(start_fd,"%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d",
+        cycle,dut.start_claim,dut.start_check,dut.start_reason,grant[0],grant[1],
+        dut.a_next_seq,dut.b_next_seq,dut.a_req_seq,dut.b_req_seq,
+        dut.A_rsp_ready,dut.B_rsp_ready,dut.output_backend.wait_seen);
     cycle++;
   end
 
@@ -155,6 +178,7 @@ module read_pipeline_tb;
     HRESETn=0;scenario=name;stop_slave=0;error_beat=-1;
     for(int i=0;i<32;i++) waits[i]=0;
     for(int side=0;side<2;side++) begin
+      grant_override[side]=0;
       upstream_index[side]=0;delivered[side]=0;upstream_pending[side]=0;
       addr[side]='0;wd[side]='0;strb[side]='0;wr[side]=0;lock[side]=0;
       size[side]=0;burst[side]=0;prot[side]=0;trans[side]=0;
@@ -188,6 +212,8 @@ module read_pipeline_tb;
           if((upstream_index[side]==busy_before ||
               (upstream_index[side]==skew_beat && side==skew_side)) && !busy_used[side]) candidate.trans=2'b01;
         end
+        // Cancel the next address on the second ERROR cycle.
+        if(resp[side] && ready[side]) candidate.trans=2'b00;
         {addr[side],wr[side],size[side],burst[side],prot[side],trans[side],lock[side]}=
           {candidate.addr,candidate.wr,candidate.size,candidate.burst,candidate.prot,candidate.trans,candidate.lock};
       end
@@ -196,7 +222,7 @@ module read_pipeline_tb;
         address_stalled=1;
         stall_left=address_wait;
       end
-      stop_slave=stall_left>0;
+      stop_slave=stall_left>0 || (R1_TESTS && scenario=="blocked_start" && step==0);
       if(stall_left>0) stall_left--;
       #1;
       case(reset_phase)
@@ -204,13 +230,16 @@ module read_pipeline_tb;
         2: resetting=data_phase;
         3: resetting=response_pending;
         4: resetting=dut.fast_accept;
+        5: resetting=step==0;
+        6: resetting=dut.A_capturing_data && dut.B_capturing_data;
+        7: resetting=dut.write_start_claim;
         default: ;
       endcase
       if(resetting) begin
         // Observe the in-flight event at a falling edge before cancellation.
         $display("RESET_CASE %s phase=%0d time=%0t",scenario,reset_phase,$time);
         // Reset after the next observed handshake for the overlap case.
-        if(reset_phase==4) begin @(posedge HCLK); #1; end
+        if(reset_phase==4 || reset_phase==7) begin @(posedge HCLK); #1; end
         HRESETn=0;
         repeat(2) @(negedge HCLK);
         assert(!pending[0] && !pending[1] && !address_phase && !data_phase && !response_pending)
@@ -337,7 +366,136 @@ module read_pipeline_tb;
     run_case(1,0,0,-1,0);
   endtask
 
+  task automatic run_start_tests;
+    begin_case("ifu");add_burst(0,BASE,0);
+    for(int i=0;i<8;i++) for(int j=0;j<2;j++) plan[j][i].prot=2;
+    run_case(8,0,0,-1,0);
+    for(int n=1;n<=4;n*=2) begin
+      for(int j=0;j<2;j++) begin
+        begin_case($sformatf("skew_%0d_%0d",j,n));add_burst(0,BASE,0);
+        run_case(8,j==0?n:0,j==1?n:0,-1,0);
+      end
+      for(int i=0;i<=7;i+=i==0?3:4) begin
+        begin_case($sformatf("wait_%0d_%0d",i,n));add_burst(0,BASE,0);waits[i]=n;
+        run_case(8,0,0,-1,0);
+      end
+    end
+    begin_case("partial");add_burst(0,BASE,0);
+    for(int i=0;i<8;i++) for(int j=0;j<2;j++) begin
+      plan[j][i].size=2;plan[j][i].addr=BASE+AW'(4*i);
+    end
+    run_case(8,0,0,-1,0);
+    begin_case("unaligned_line");add_burst(0,BASE+8,0);run_case(8,0,0,-1,0);
+    begin_case("ram_last");add_burst(0,BASE+AW'(32'h07ff_ffc0),0);run_case(8,0,0,-1,0);
+    begin_case("ram_end_cross");add_burst(0,BASE+AW'(32'h07ff_fff8),0);run_case(8,0,0,-1,1);
+    begin_case("uart");add_single(0,AW'(32'h1000_0005),0);
+    for(int j=0;j<2;j++) plan[j][0].size=0;
+    run_case(1,0,0,-1,0);
+    begin_case("write_read");add_burst(0,BASE,1);add_burst(8,BASE+128,0);
+    run_case(16,0,0,-1,0);
+    begin_case("tail_fault");add_burst(0,BASE,1);add_burst(8,BASE+128,0);
+    plan[1][8].addr+=64;run_case(16,0,0,-1,1);
+    begin_case("skew_fault");add_burst(0,BASE,0);plan[0][0].addr+=64;
+    run_case(8,0,2,-1,1);
+    begin_case("blocked_start");add_burst(0,BASE,0);run_case(8,0,0,-1,0);
+    begin_case("wait_seen");add_single(0,BASE+128,0);add_burst(1,BASE,0);
+    waits[0]=2;run_case(9,0,0,-1,0);
+    begin_case("busy_first");add_burst(0,BASE,0);run_case(8,0,0,0,0);
+    begin_case("idle_first");add_burst(0,BASE,0);run_case(8,2,2,-1,0);
+    begin_case("read_tail_fault");add_burst(0,BASE,0);add_burst(8,BASE+128,0);
+    plan[0][8].size=2;run_case(16,0,0,-1,1);
+    begin_case("reset_error");add_burst(0,BASE,0);error_beat=0;
+    run_case(8,0,0,-1,0,3);
+    begin_case("reset_before");add_burst(0,BASE,0);run_case(8,0,0,-1,0,5);
+    begin_case("restart");add_burst(0,BASE,0);run_case(8,0,0,-1,0);
+    for(int j=0;j<2;j++) for(int k=0;k<10;k++) begin
+      // Grant and live next_seq are R1-only fault points.
+      if(!R1 && (k==7 || k==8)) continue;
+      begin_case($sformatf("fault_%0d_%0d",j,k));add_burst(0,BASE,0);
+      case(k)
+        0: plan[j][0].addr+=64;
+        1: plan[j][0].wr=1;
+        2: plan[j][0].size=2;
+        3: plan[j][0].burst=0;
+        4: plan[j][0].prot^=4'h4;
+        5: plan[j][0].trans=3;
+        6: plan[j][0].lock=1;
+        7: grant_override[j]=1;
+        8: if(j==0) force dut.a_next_seq=8'd1; else force dut.b_next_seq=8'd1;
+        9: plan[j][0].addr+=8;
+      endcase
+      run_case(8,0,0,-1,1);
+      release dut.a_next_seq;
+      release dut.b_next_seq;
+    end
+  endtask
+
+  task automatic add_write(input int index,input logic [AW-1:0] address);
+    add_burst(index,address,1);
+    for(int i=0;i<8;i++) for(int j=0;j<2;j++)
+      plan[j][index+i].strb='1;
+  endtask
+
+  task automatic run_t2_tests;
+    write_tests_active=1;
+    begin_case("t2_zero");add_write(0,BASE);run_case(8,0,0,-1,0);
+    begin_case("t2_readback");add_burst(0,BASE,0);run_case(8,0,0,-1,0);
+    for(int n=1;n<=4;n*=2) begin
+      for(int j=0;j<2;j++) begin
+        begin_case($sformatf("t2_skew_%0d_%0d",j,n));add_write(0,BASE);
+        run_case(8,j==0?n:0,j==1?n:0,-1,0);
+      end
+      for(int i=0;i<=7;i+=i==0?3:4) begin
+        begin_case($sformatf("t2_wait_%0d_%0d",i,n));add_write(0,BASE);
+        waits[i]=n;run_case(8,0,0,-1,0);
+      end
+    end
+    begin_case("t2_busy");add_write(0,BASE);run_case(8,0,0,3,0);
+    begin_case("t2_idle");add_write(0,BASE);run_case(8,2,2,-1,0);
+    begin_case("t2_addr_wait");add_write(0,BASE);run_case(8,0,0,-1,0,0,4);
+    begin_case("t2_read_write");add_burst(0,BASE,0);add_write(8,BASE+128);run_case(16,0,0,-1,0);
+    begin_case("t2_write_write");add_write(0,BASE);add_write(8,BASE+128);run_case(16,0,0,-1,0);
+    begin_case("t2_wait_seen");add_single(0,BASE+128,0);add_write(1,BASE);
+    waits[0]=2;run_case(9,0,0,-1,0);
+    begin_case("t2_partial");add_write(0,BASE);
+    for(int j=0;j<2;j++) plan[j][0].strb=8'h0f;
+    run_case(8,0,0,-1,0);
+    begin_case("t2_size");add_write(0,BASE);
+    for(int i=0;i<8;i++) for(int j=0;j<2;j++) begin
+      plan[j][i].size=2;plan[j][i].addr=BASE+AW'(4*i);plan[j][i].strb=8'h0f;
+    end
+    run_case(8,0,0,-1,0);
+    begin_case("t2_align");add_write(0,BASE+8);run_case(8,0,0,-1,0);
+    begin_case("t2_nonram");add_write(0,BASE-AW'(128));run_case(8,0,0,-1,0);
+    begin_case("t2_single");add_single(0,BASE,1);run_case(1,0,0,-1,0);
+    begin_case("t2_uart");add_single(0,AW'(32'h1000_0000),1);
+    for(int j=0;j<2;j++) begin plan[j][0].size=0;plan[j][0].strb=1;end
+    run_case(1,0,0,-1,0);
+    begin_case("t2_lock");add_write(0,BASE);
+    for(int j=0;j<2;j++) plan[j][0].lock=1;
+    run_case(8,0,0,-1,1);
+    begin_case("t2_cross");add_write(0,BASE+AW'(32'h07ff_fff8));run_case(8,0,0,-1,1);
+    begin_case("t2_grant");add_write(0,BASE);grant_override[0]=1;run_case(8,0,0,-1,1);
+    begin_case("t2_grant_b");add_write(0,BASE);grant_override[1]=1;run_case(8,0,0,-1,1);
+    begin_case("t2_error0");add_write(0,BASE);error_beat=0;run_case(8,0,0,-1,1);
+    begin_case("t2_error3");add_write(0,BASE);error_beat=3;run_case(8,0,0,-1,1);
+    for(int j=1;j<=7;j++) begin
+      begin_case($sformatf("t2_reset_%0d",j));add_write(0,BASE);
+      if(j==3) error_beat=0;
+      run_case(8,0,0,-1,0,j);
+    end
+    begin_case("t2_clean");add_write(0,BASE);run_case(8,0,0,-1,0);
+  endtask
+
   initial begin
+    if(T2) begin
+      write_fd=$fopen("write-start.csv","w");
+      $fdisplay(write_fd,"cycle,q,claim,reason,capa,capb,ga,gb,idle");
+    end
+    if(R1_TESTS) begin
+      start_fd=$fopen("start.csv","w");
+      $fdisplay(start_fd,"cycle,start,check,reason,ag,bg,an,bn,aq,bq,credit_a,credit_b,wait_seen");
+    end
     trace_fd=$fopen("read-pipeline.csv","w");
     assert(trace_fd!=0) else $fatal;
     $fdisplay(trace_fd,"cycle,time_ps,case,resetn,ar,br,mr,ae,be,ad,bd,md,aa,ba,ma,awd,bwd,at,bt,mt,aw,bw,mw,me,match,owner,next,accepted,completed,fast,mwd,ms,auth,accept,complete,ac,bc,fault,release,ap,dp,as,bs,reason,gate,response,slave_pending,aburst,bburst,mburst,asize,bsize,msize,aprot,bprot,mprot,alock,block,mlock,write_effect,a_offer,b_offer,pair,registered_match,a_capture,b_capture");
@@ -373,6 +531,14 @@ module read_pipeline_tb;
     begin_case("post_reset_clean");add_burst(0,BASE,0);run_case(8,0,0,-1,0);
     if(BOUNDARY_TESTS) run_boundary_tests();
     if(WRITE_TESTS) run_write_tests();
+    if(R1_TESTS) begin
+      run_start_tests();
+    end
+    if(T2) begin
+      run_t2_tests();
+      $fclose(write_fd);
+    end
+    if(R1_TESTS) $fclose(start_fd);
     $fclose(trace_fd);
     $display("READ_PIPELINE_DIRECTED_DONE PIPE=%0d",PIPE);
     $finish;

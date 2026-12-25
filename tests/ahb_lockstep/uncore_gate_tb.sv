@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 // Independent AHB acceptance/data ledger + byte RAM side-effect model.
-module uncore_gate_tb #(parameter bit WRITE_FAST=0);
+module uncore_gate_tb #(parameter bit WRITE_FAST=0, WRITE_PIPE=0);
   import cvw::*;
   `include "config.vh"
   `include "parameter-defs.vh"
@@ -36,8 +36,10 @@ module uncore_gate_tb #(parameter bit WRITE_FAST=0);
   logic a_complete,b_complete,a_capture,b_capture;
   logic [63:0] pairing_wait_cycles,a_peer_wait_cycles,b_peer_wait_cycles,pair_backpressure_cycles,paired_requests;
   ahb_lockstep_guard #(.ADDR_WIDTH(AW),.DATA_WIDTH(DW),.STRB_WIDTH(SW),.SEQ_WIDTH(8),.ENABLE_INCR8(1),
-    .ENABLE_WRITE_FAST_RESPONSE(WRITE_FAST),.RAM_BASE(AW'(P.UNCORE_RAM_BASE)),
+    .ENABLE_WRITE_PIPELINE(WRITE_PIPE),.ENABLE_WRITE_FAST_RESPONSE(WRITE_FAST),.RAM_BASE(AW'(P.UNCORE_RAM_BASE)),
     .RAM_MASK(AW'(P.UNCORE_RAM_RANGE))) dut(
+    .A_grant(2'b10), .B_grant(2'b10),
+    .A_WritePreview('0), .B_WritePreview('0),
     .HCLK,.HRESETn,
     .A_HADDR(addr[0]),
     .A_HWDATA(wd[0]),

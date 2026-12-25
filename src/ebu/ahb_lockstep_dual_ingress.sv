@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
-// Step 3C: two unchanged one-slot ingresses and one atomic request join.
+// Step 3C: two one-slot ingresses and one atomic request join.
 // Independent response inputs are a future integration boundary, NOT a fork.
 // The response producer must flush with this common reset (no epoch tags).
 module ahb_lockstep_dual_ingress #(
@@ -10,6 +10,7 @@ module ahb_lockstep_dual_ingress #(
 )(
   input logic HCLK, HRESETn,
   input logic fast_release, fast_claim,
+  output logic A_capturing_data, B_capturing_data,
   output logic [SEQ_WIDTH-1:0] a_next_seq,b_next_seq,a_req_seq,b_req_seq,
   input logic [ADDR_WIDTH-1:0] A_HADDR,
   input logic [DATA_WIDTH-1:0] A_HWDATA,
@@ -97,7 +98,7 @@ module ahb_lockstep_dual_ingress #(
     .HRDATA(A_HRDATA),
     .HREADY(A_HREADY),
     .HRESP(A_HRESP),
-    .pending_valid(A_pending_valid), .req_valid(A_req_valid), .req_ready(a_req_ready),
+    .capturing_data(A_capturing_data), .pending_valid(A_pending_valid), .req_valid(A_req_valid), .req_ready(a_req_ready),
     .req_seq(a_req_seq), .next_seq(a_next_seq), .fast_release, .fast_claim,
     .req_addr(a_req_addr),
     .req_write(a_req_write),
@@ -136,7 +137,7 @@ module ahb_lockstep_dual_ingress #(
     .HRDATA(B_HRDATA),
     .HREADY(B_HREADY),
     .HRESP(B_HRESP),
-    .pending_valid(B_pending_valid), .req_valid(B_req_valid), .req_ready(b_req_ready),
+    .capturing_data(B_capturing_data), .pending_valid(B_pending_valid), .req_valid(B_req_valid), .req_ready(b_req_ready),
     .req_seq(b_req_seq), .next_seq(b_next_seq), .fast_release, .fast_claim,
     .req_addr(b_req_addr),
     .req_write(b_req_write),

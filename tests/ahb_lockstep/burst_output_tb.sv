@@ -33,6 +33,8 @@ module burst_output_tb;
   logic a_complete,b_complete,a_capture,b_capture;
   logic [63:0] pairing_wait_cycles,a_peer_wait_cycles,b_peer_wait_cycles,pair_backpressure_cycles,paired_requests;
   ahb_lockstep_guard #(.ADDR_WIDTH(AW),.DATA_WIDTH(DW),.STRB_WIDTH(SW),.SEQ_WIDTH(8),.ENABLE_INCR8(1)) dut(
+    .A_grant(2'b10), .B_grant(2'b10),
+    .A_WritePreview('0), .B_WritePreview('0),
     .HCLK,.HRESETn,
     .A_HADDR(addr[0]),
     .A_HWDATA(wd[0]),

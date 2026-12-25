@@ -4,10 +4,12 @@
 module ahb_lockstep_output #(
   parameter integer ADDR_WIDTH=56, DATA_WIDTH=64,
   parameter integer STRB_WIDTH=DATA_WIDTH/8, SEQ_WIDTH=32,
-  parameter bit ENABLE_INCR8=0, ENABLE_READ_PIPELINE=0, ENABLE_WRITE_FAST_RESPONSE=0,
+  parameter bit ENABLE_INCR8=0, ENABLE_READ_PIPELINE=0, ENABLE_WRITE_FAST_RESPONSE=0, ENABLE_WRITE_PIPELINE=0,
   parameter logic [ADDR_WIDTH-1:0] RAM_BASE='0, RAM_MASK='0
 )(
   input logic HCLK,HRESETn,inhibit,
+  input logic [DATA_WIDTH-1:0] preview_data,
+  input logic [STRB_WIDTH-1:0] preview_strb,
   input logic preview_match, fast_response_ready,
   input logic [ADDR_WIDTH-1:0] preview_addr,
   input logic [SEQ_WIDTH-1:0] preview_seq,
@@ -17,7 +19,7 @@ module ahb_lockstep_output #(
   input logic [3:0] preview_prot,
   output logic fast_release,fast_accept,
   input logic match_valid,
-  output logic match_ready,
+  output logic match_ready,start_ready,
   input logic [SEQ_WIDTH-1:0] match_seq,
   input logic [ADDR_WIDTH-1:0] cmd_addr,
   input logic cmd_write,cmd_lock,
@@ -60,23 +62,24 @@ module ahb_lockstep_output #(
   logic context_fault,context_active,busy_gap;
   logic [3:0] context_accepted,context_completed;
   logic saved_authorization,continuation_legal,ram_read,ram_write,wait_seen;
+  logic use_preview,write_line;
   logic read_fast_release,write_fast_release;
   logic [ADDR_WIDTH:0] cmd_last_write_byte;
   logic [ADDR_WIDTH:0] cmd_last_byte;
   logic [ADDR_WIDTH-1:0] expected_addr;
   generate if(ENABLE_INCR8) begin : burst_mode
     ahb_lockstep_burst_context #(.ADDR_WIDTH(ADDR_WIDTH),.DATA_WIDTH(DATA_WIDTH),
-      .ENABLE_INCR8(ENABLE_INCR8)) validator(
+      .ENABLE_INCR8(ENABLE_INCR8),.ENABLE_WRITE_PIPELINE(ENABLE_WRITE_PIPELINE)) validator(
       .HCLK,.HRESETn,.cmd_valid(match_valid),
       .consumer_ready((state==EMPTY)&&(gate_fault==0)&&M_HREADY),
       .cmd_ready(match_ready),.authorized(saved_authorization),.rejected(policy_reject),
-      .cmd_addr(read_fast_release ? preview_addr : cmd_addr),
-      .cmd_write(read_fast_release ? preview_write : cmd_write),
-      .cmd_lock(read_fast_release ? preview_lock : cmd_lock),
-      .cmd_size(read_fast_release ? preview_size : cmd_size),
-      .cmd_burst(read_fast_release ? preview_burst : cmd_burst),
-      .cmd_trans(read_fast_release ? preview_trans : cmd_trans),
-      .cmd_prot(read_fast_release ? preview_prot : cmd_prot),
+      .cmd_addr(use_preview ? preview_addr : cmd_addr),
+      .cmd_write(use_preview ? preview_write : cmd_write),
+      .cmd_lock(use_preview ? preview_lock : cmd_lock),
+      .cmd_size(use_preview ? preview_size : cmd_size),
+      .cmd_burst(use_preview ? preview_burst : cmd_burst),
+      .cmd_trans(use_preview ? preview_trans : cmd_trans),
+      .cmd_prot(use_preview ? preview_prot : cmd_prot),
       .fast_accept,.continuation_legal,
       .down_accept,.down_complete,.end_burst(1'b0),.compare_fault(inhibit),
       .fault(context_fault),.fault_reason(),.burst_active(context_active),
@@ -98,6 +101,11 @@ module ahb_lockstep_output #(
   // No ninth BUSY after address 8. Context still tracks its pending data.
   assign busy_gap=ENABLE_INCR8 && context_active && (context_accepted<8) && !address_phase;
 
+  // Only registered ownership and idle F1 state qualify a new first beat.
+  assign start_ready=HRESETn && state==EMPTY && !inhibit && gate_fault==0 &&
+    M_HREADY && !context_fault && !context_active && context_accepted==context_completed &&
+    !wait_seen && !error_seen && !M_HRESP && !A_rsp_ready && !B_rsp_ready;
+
   assign supported=(cmd_burst==3'b000)&&(cmd_trans==2'b10)&&!cmd_lock &&
     (cmd_size<=3'(MAX_SIZE)) &&
     ((cmd_addr & ((ADDR_WIDTH'(1)<<cmd_size)-ADDR_WIDTH'(1)))=='0);
@@ -107,14 +115,16 @@ module ahb_lockstep_output #(
   assign read_fast_release=ENABLE_READ_PIPELINE && data_phase && ram_read && fast_response_ready &&
     M_HREADY && !M_HRESP && !error_seen;
   // DATA is reachable only from a matched, authorized and accepted address.
-  // This path returns the old owner's success and never claims a new address.
+  // This path returns the old owner's success independently of any new claim.
   assign write_fast_release=(ENABLE_WRITE_FAST_RESPONSE && down_complete && ram_write &&
     owner_write && fast_response_ready && !M_HRESP && !error_seen &&
     !inhibit && !context_fault && gate_fault==0) === 1'b1;
   assign fast_release=read_fast_release || write_fast_release;
   // A stalled BUSY is held through its accepting edge; the new upstream
   // request then takes the saved path. The fast address never enters a wait.
-  assign fast_accept=(read_fast_release && !wait_seen && preview_match && continuation_legal) === 1'b1;
+  assign use_preview=read_fast_release || (ENABLE_WRITE_PIPELINE && write_fast_release && write_line);
+  assign fast_accept=(use_preview && preview_seq==owner_seq+1'b1 &&
+    context_accepted==context_completed+1'b1 && !wait_seen && preview_match && continuation_legal) === 1'b1;
   assign authorized_dispatch=saved_authorization || fast_accept;
   assign address_phase=HRESETn&&((state==ADDRESS)||fast_accept);
   assign cmd_last_byte={1'b0,cmd_addr}+((({{ADDR_WIDTH{1'b0}},1'b1}<<cmd_size)<<3)-1'b1);
@@ -143,7 +153,7 @@ module ahb_lockstep_output #(
   assign A_rsp_valid=response_pending&&A_rsp_ready&&B_rsp_ready;
   assign B_rsp_valid=A_rsp_valid;
 
-  if(ENABLE_READ_PIPELINE) begin : read_checks
+  if(ENABLE_READ_PIPELINE || ENABLE_WRITE_PIPELINE) begin : read_checks
     initial assert(ENABLE_INCR8 && RAM_MASK!='0 &&
       (RAM_MASK & (RAM_MASK+1'b1))=='0 && (RAM_BASE & RAM_MASK)=='0) else $fatal;
     assert property (@(posedge HCLK) disable iff(!HRESETn)
@@ -156,8 +166,18 @@ module ahb_lockstep_output #(
     initial assert(RAM_MASK!='0 && (RAM_MASK & (RAM_MASK+1'b1))=='0 &&
       (RAM_BASE & RAM_MASK)=='0) else $fatal;
     assert property (@(posedge HCLK) disable iff(!HRESETn)
-      write_fast_release |-> down_complete && !down_accept && !fast_accept &&
-      !authorized_dispatch && !A_rsp_valid && !B_rsp_valid);
+      write_fast_release |-> down_complete && !A_rsp_valid && !B_rsp_valid &&
+      (down_accept==fast_accept) && (authorized_dispatch==fast_accept) &&
+      (!fast_accept || ENABLE_WRITE_PIPELINE));
+  end
+  if(ENABLE_WRITE_PIPELINE) begin : pipeline_checks
+    initial assert(ENABLE_INCR8 && ENABLE_WRITE_FAST_RESPONSE) else $fatal;
+    assert property (@(posedge HCLK) disable iff(!HRESETn)
+      fast_accept && owner_write |-> write_fast_release && write_line && !wait_seen &&
+        !M_HRESP && down_complete && down_accept && preview_write && &preview_strb);
+    assert property (@(posedge HCLK) disable iff(!HRESETn)
+      fast_accept && owner_write |=> data_phase && owner_seq==$past(preview_seq) &&
+        owner_wdata==$past(preview_data) && owner_strb==$past(preview_strb));
   end
 
   initial begin
@@ -170,7 +190,7 @@ module ahb_lockstep_output #(
       owner_wdata<='0;owner_strb<='0;owner_size<='0;owner_prot<='0;
       owner_burst<=0;owner_trans<=2'b10;
       error_seen<=0;a_finished<=0;b_finished<=0;
-      ram_read<=0;ram_write<=0;wait_seen<=0;
+      write_line<=0;ram_read<=0;ram_write<=0;wait_seen<=0;
       rsp_rdata<='0;rsp_resp<=0;gate_fault<=0;
     end else begin
       if(ENABLE_INCR8 && context_fault) gate_fault[0]<=1;
@@ -187,6 +207,10 @@ module ahb_lockstep_output #(
             ram_read<=ENABLE_READ_PIPELINE && !cmd_write && cmd_burst==3'b101 &&
               (cmd_addr & ~RAM_MASK)==RAM_BASE && !cmd_last_byte[ADDR_WIDTH] &&
               (cmd_last_byte[ADDR_WIDTH-1:0] & ~RAM_MASK)==RAM_BASE;
+            if(cmd_trans==2'b10)
+              write_line<=cmd_write && cmd_burst==5 && cmd_size==3'(MAX_SIZE) &&
+                cmd_addr[MAX_SIZE+2:0]=='0 && (cmd_addr & ~RAM_MASK)==RAM_BASE &&
+                !cmd_last_byte[ADDR_WIDTH] && (cmd_last_byte[ADDR_WIDTH-1:0] & ~RAM_MASK)==RAM_BASE;
             ram_write<=ENABLE_WRITE_FAST_RESPONSE && cmd_write &&
               (cmd_addr & ~RAM_MASK)==RAM_BASE && !cmd_last_write_byte[ADDR_WIDTH] &&
               (cmd_last_write_byte[ADDR_WIDTH-1:0] & ~RAM_MASK)==RAM_BASE;
@@ -202,6 +226,11 @@ module ahb_lockstep_output #(
             if(fast_accept) begin
               owner_seq<=preview_seq;
               owner_addr<=expected_addr;
+              if(owner_write) begin
+                owner_wdata<=preview_data;
+                owner_strb<=preview_strb;
+                owner_trans<=preview_trans;
+              end
             end else state<=EMPTY;
           end else if(M_HREADY) begin
             rsp_rdata<=M_HRDATA;rsp_resp<=M_HRESP||error_seen;

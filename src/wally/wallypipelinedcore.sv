@@ -37,6 +37,7 @@ module wallypipelinedcore import cvw::*; #(parameter cvw_t P) (
    input  logic                  HREADY, HRESP,
    output logic                  HCLK, HRESETn,
    output logic [P.PA_BITS-1:0]  HADDR,
+  output logic [P.AHBW+P.AHBW/8:0] WritePreview, // {valid, address-phase data, byte mask}
    output logic [P.AHBW-1:0]     HWDATA,
    output logic [P.XLEN/8-1:0]   HWSTRB,
    output logic                  HWRITE,
@@ -144,6 +145,7 @@ module wallypipelinedcore import cvw::*; #(parameter cvw_t P) (
 
   // AHB LSU interface
   logic [P.PA_BITS-1:0]          LSUHADDR;
+  logic [P.AHBW+P.AHBW/8:0] LSUWritePreview;
   logic [P.XLEN-1:0]             LSUHWDATA;
   logic [P.XLEN/8-1:0]           LSUHWSTRB;
   logic                          LSUHWRITE;
@@ -229,7 +231,7 @@ module wallypipelinedcore import cvw::*; #(parameter cvw_t P) (
     .FpLoadStoreM, .FWriteDataM, .IEUAdrE, .IEUAdrM, .WriteDataM,
     .ReadDataW, .FlushDCacheM, .CMOpM, .LSUPrefetchM,
     // connected to ahb (all stay the same)
-    .LSUHADDR,  .HRDATA, .LSUHWDATA, .LSUHWSTRB, .LSUHSIZE,
+    .LSUWritePreview, .LSUHADDR,  .HRDATA, .LSUHWDATA, .LSUHWSTRB, .LSUHSIZE,
     .LSUHBURST, .LSUHTRANS, .LSUHWRITE, .LSUHREADY,
     // connect to csr or privilege and stay the same.
     .PrivilegeModeW, .BigEndianM, // connects to csr
@@ -263,14 +265,14 @@ module wallypipelinedcore import cvw::*; #(parameter cvw_t P) (
       // IFU interface
       .IFUHADDR, .IFUHBURST, .IFUHTRANS, .IFUHREADY, .IFUHSIZE,
       // LSU interface
-      .LSUHADDR, .LSUHWDATA, .LSUHWSTRB, .LSUHSIZE, .LSUHBURST,
+      .LSUWritePreview, .WritePreview, .LSUHADDR, .LSUHWDATA, .LSUHWSTRB, .LSUHSIZE, .LSUHBURST,
       .LSUHTRANS, .LSUHWRITE, .LSUHREADY,
       // BUS interface
       .HREADY, .HRESP, .HCLK, .HRESETn,
       .HADDR, .HWDATA, .HWSTRB, .HWRITE, .HSIZE, .HBURST,
       .HPROT, .HTRANS, .HMASTLOCK);
   end else begin
-    assign {IFUHREADY, LSUHREADY, HCLK, HRESETn, HADDR, HWDATA,
+    assign {WritePreview, IFUHREADY, LSUHREADY, HCLK, HRESETn, HADDR, HWDATA,
             HWSTRB, HWRITE, HSIZE, HBURST, HPROT, HTRANS, HMASTLOCK} = '0;
   end
 

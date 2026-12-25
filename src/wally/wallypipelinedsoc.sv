@@ -90,7 +90,7 @@ module wallypipelinedsoc import cvw::*; #(parameter cvw_t P)  (
   wallypipelinedcore #(P) core(.clk, .reset,
     .MTimerInt, .MExtInt, .SExtInt, .MSwInt, .MTIME_CLINT,
     .HRDATA(A_HRDATA), .HREADY(A_HREADY), .HRESP(A_HRESP), .HCLK, .HRESETn,
-    .HADDR(A_HADDR), .HWDATA(A_HWDATA), .HWSTRB(A_HWSTRB),
+    .WritePreview(), .HADDR(A_HADDR), .HWDATA(A_HWDATA), .HWSTRB(A_HWSTRB),
     .HWRITE(A_HWRITE), .HSIZE(A_HSIZE), .HBURST(A_HBURST),
     .HPROT(A_HPROT), .HTRANS(A_HTRANS), .HMASTLOCK(A_HMASTLOCK), .ExternalStall
    );

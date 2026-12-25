@@ -37,6 +37,8 @@ module ebu_gate_tb;
   logic a_complete,b_complete,a_capture,b_capture;
   logic [63:0] pairing_wait_cycles,a_peer_wait_cycles,b_peer_wait_cycles,pair_backpressure_cycles,paired_requests;
   ahb_lockstep_guard #(.ADDR_WIDTH(AW),.DATA_WIDTH(DW),.STRB_WIDTH(SW),.SEQ_WIDTH(32),.ENABLE_INCR8(1)) dut(
+    .A_grant(2'b10), .B_grant(2'b10),
+    .A_WritePreview('0), .B_WritePreview('0),
     .HCLK,.HRESETn,
     .A_HADDR(addr[0]),
     .A_HWDATA(wd[0]),
@@ -97,6 +99,7 @@ module ebu_gate_tb;
     for(genvar k=0;k<2;k++) begin: sources
       ahbcacheinterface #(.P(P),.BEATSPERLINE(8),.AHBWLOGBWPL(3),.LINELEN(512),
         .LLENPOVERAHBW(P.LLEN/P.AHBW),.READ_ONLY_CACHE(k==0)) controller(
+    .WritePreview(),
         .HCLK,.HRESETn,.HREADY(cready[g][k]),.HTRANS(ct[g][k]),.HWRITE(cwrite[g][k]),
         .HSIZE(csize[g][k]),.HBURST(cburst[g][k]),.HRDATA(rd[g]),.HADDR(caddr[g][k]),
         .HWDATA(cwd[g][k]),.HWSTRB(cstrb[g][k]),.CacheBusAdr(cbase[g][k]),
@@ -109,6 +112,7 @@ module ebu_gate_tb;
         .Flush(1'b0),.BusStall(cstall[g][k]),.BusCommitted(ccommit[g][k]));
     end
     ebu #(.P(P)) original_ebu(
+    .LSUWritePreview('0), .WritePreview(),
       .clk(HCLK),.reset(!HRESETn),.IFUHTRANS(ct[g][0]),.IFUHSIZE(csize[g][0]),
       .IFUHBURST(cburst[g][0]),.IFUHADDR(caddr[g][0]),.IFUHREADY(cready[g][0]),
       .LSUHTRANS(ct[g][1]),.LSUHWRITE(cwrite[g][1]),.LSUHSIZE(csize[g][1]),

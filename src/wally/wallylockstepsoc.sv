@@ -27,7 +27,7 @@
 // and limitations under the License.
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
-module wallylockstepsoc import cvw::*; #(parameter cvw_t P, parameter bit ENABLE_READ_PIPELINE=0, ENABLE_WRITE_FAST_RESPONSE=0)  (
+module wallylockstepsoc import cvw::*; #(parameter cvw_t P, parameter bit ENABLE_READ_PIPELINE=0, ENABLE_WRITE_FAST_RESPONSE=0, ENABLE_WRITE_PIPELINE=0, ENABLE_READ_START=0, ENABLE_WRITE_START=0)  (
   input  logic                clk,
   input  logic                reset_ext,        // external asynchronous reset pin
   output logic                reset,            // reset synchronized to clk to prevent races on release
@@ -86,6 +86,7 @@ module wallylockstepsoc import cvw::*; #(parameter cvw_t P, parameter bit ENABLE
 
   // Two replicas of one logical hart; original cores and memories are unchanged.
   logic [P.PA_BITS-1:0]       A_HADDR;
+  logic [P.AHBW+P.AHBW/8:0] A_WritePreview, B_WritePreview;
   logic [P.AHBW-1:0]          A_HWDATA, A_HRDATA;
   logic [P.XLEN/8-1:0]        A_HWSTRB;
   logic                       A_HWRITE, A_HMASTLOCK, A_HREADY, A_HRESP;
@@ -117,22 +118,29 @@ module wallylockstepsoc import cvw::*; #(parameter cvw_t P, parameter bit ENABLE
     .MTimerInt, .MExtInt, .SExtInt, .MSwInt, .MTIME_CLINT, .ExternalStall,
     .HRDATA(A_HRDATA), .HREADY(A_HREADY), .HRESP(A_HRESP),
     .HCLK(A_HCLK), .HRESETn(A_HRESETn),
-    .HADDR(A_HADDR), .HWDATA(A_HWDATA), .HWSTRB(A_HWSTRB),
+    .WritePreview(A_WritePreview), .HADDR(A_HADDR), .HWDATA(A_HWDATA), .HWSTRB(A_HWSTRB),
     .HWRITE(A_HWRITE), .HSIZE(A_HSIZE), .HBURST(A_HBURST),
     .HPROT(A_HPROT), .HTRANS(A_HTRANS), .HMASTLOCK(A_HMASTLOCK));
   wallypipelinedcore #(P) core_b(.clk, .reset,
     .MTimerInt, .MExtInt, .SExtInt, .MSwInt, .MTIME_CLINT, .ExternalStall,
     .HRDATA(B_HRDATA), .HREADY(B_HREADY), .HRESP(B_HRESP),
     .HCLK(B_HCLK), .HRESETn(B_HRESETn),
-    .HADDR(B_HADDR), .HWDATA(B_HWDATA), .HWSTRB(B_HWSTRB),
+    .WritePreview(B_WritePreview), .HADDR(B_HADDR), .HWDATA(B_HWDATA), .HWSTRB(B_HWSTRB),
     .HWRITE(B_HWRITE), .HSIZE(B_HSIZE), .HBURST(B_HBURST),
     .HPROT(B_HPROT), .HTRANS(B_HTRANS), .HMASTLOCK(B_HMASTLOCK));
   ahb_lockstep_guard #(.ADDR_WIDTH(P.PA_BITS), .DATA_WIDTH(P.AHBW),
     .STRB_WIDTH(P.XLEN/8), .SEQ_WIDTH(32), .ENABLE_INCR8(1), .ENABLE_READ_PIPELINE(ENABLE_READ_PIPELINE),
+    .ENABLE_WRITE_START(ENABLE_WRITE_START && P.UNCORE_RAM_SUPPORTED && P.RAM_LATENCY==0),
+    .ENABLE_READ_START(ENABLE_READ_START && P.UNCORE_RAM_SUPPORTED && P.RAM_LATENCY==0),
+    .ENABLE_WRITE_PIPELINE(ENABLE_WRITE_PIPELINE && P.UNCORE_RAM_SUPPORTED),
     .ENABLE_WRITE_FAST_RESPONSE(ENABLE_WRITE_FAST_RESPONSE && P.UNCORE_RAM_SUPPORTED),
     .RAM_BASE(P.PA_BITS'(P.UNCORE_RAM_BASE)), .RAM_MASK(P.PA_BITS'(P.UNCORE_RAM_RANGE))) lockstep_guard (
     .HCLK, .HRESETn,
-    .A_HADDR, .A_HWDATA, .A_HWSTRB, .A_HWRITE, .A_HSIZE, .A_HBURST,
+    .A_grant({core.ebu.ebu.LSUSelect && !core.ebu.ebu.LSUDisable && core.ebu.ebu.LSUHREADY,
+              core.ebu.ebu.IFUSelect}),
+    .B_grant({core_b.ebu.ebu.LSUSelect && !core_b.ebu.ebu.LSUDisable && core_b.ebu.ebu.LSUHREADY,
+              core_b.ebu.ebu.IFUSelect}),
+    .A_WritePreview, .B_WritePreview, .A_HADDR, .A_HWDATA, .A_HWSTRB, .A_HWRITE, .A_HSIZE, .A_HBURST,
     .A_HPROT, .A_HTRANS, .A_HMASTLOCK, .A_HRDATA, .A_HREADY, .A_HRESP,
     .B_HADDR, .B_HWDATA, .B_HWSTRB, .B_HWRITE, .B_HSIZE, .B_HBURST,
     .B_HPROT, .B_HTRANS, .B_HMASTLOCK, .B_HRDATA, .B_HREADY, .B_HRESP,

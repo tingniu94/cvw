@@ -46,6 +46,8 @@ module ebu import cvw::*;  #(parameter cvw_t P) (
   input  logic [2:0]          LSUHSIZE,  // LSU AHB size
   input  logic [2:0]          LSUHBURST, // LSU AHB burst length
   input  logic [P.PA_BITS-1:0]  LSUHADDR,  // LSU AHB address
+  output logic [P.AHBW+P.AHBW/8:0] WritePreview, // {valid, address-phase data, byte mask}
+  input logic [P.AHBW+P.AHBW/8:0] LSUWritePreview,
   input  logic [P.XLEN-1:0]     LSUHWDATA, // initially support AHBW = XLEN
   input  logic [P.XLEN/8-1:0]   LSUHWSTRB, // AHB byte mask
   output logic                LSUHREADY, // AHB peripheral. Never gated as LSU always has priority
@@ -120,6 +122,8 @@ module ebu import cvw::*;  #(parameter cvw_t P) (
   assign HMASTLOCK = 1'b0; // no locking supported
 
   // data phase muxing.  This would be a mux if IFU wrote data.
+  assign WritePreview = (LSUSelect && !IFUSelect && !LSUDisable && LSUHREADY)
+                        ? LSUWritePreview : '0;
   assign HWDATA = LSUHWDATA;
   assign HWSTRB = LSUHWSTRB;
   // HRDATA is sent to all controllers at the core level.

@@ -74,6 +74,7 @@ module lsu import cvw::*;  #(parameter cvw_t P) (
   // connect to ahb
   output logic [P.PA_BITS-1:0]    LSUHADDR,                             // Bus address from LSU to EBU
   input  logic [P.XLEN-1:0]       HRDATA,                               // Bus read data from LSU to EBU
+  output logic [P.AHBW+P.AHBW/8:0] LSUWritePreview, // {valid, address-phase data, byte mask}
   output logic [P.XLEN-1:0]       LSUHWDATA,                            // Bus write data from LSU to EBU
   input  logic                    LSUHREADY,                            // Bus ready from LSU to EBU
   output logic                    LSUHWRITE,                            // Bus write operation from LSU to EBU
@@ -370,7 +371,7 @@ module lsu import cvw::*;  #(parameter cvw_t P) (
 
       ahbcacheinterface #(.P(P), .BEATSPERLINE(BEATSPERLINE), .AHBWLOGBWPL(AHBWLOGBWPL), .LINELEN(LINELEN),  .LLENPOVERAHBW(LLENPOVERAHBW), .READ_ONLY_CACHE(0)) ahbcacheinterface(
         .HCLK(clk), .HRESETn(~reset), .Flush(LSUFlushW),
-        .HRDATA, .HWDATA(LSUHWDATA), .HWSTRB(LSUHWSTRB),
+        .WritePreview(LSUWritePreview), .HRDATA, .HWDATA(LSUHWDATA), .HWSTRB(LSUHWSTRB),
         .HSIZE(LSUHSIZE), .HBURST(LSUHBURST), .HTRANS(LSUHTRANS), .HWRITE(LSUHWRITE), .HREADY(LSUHREADY),
         .BeatCount, .SelBusBeat, .CacheReadDataWordM(DCacheReadDataWordM[P.LLEN-1:0]), .WriteDataM(LSUWriteDataM),
         .Size(LSUSizeM), .HADDR(LSUHADDR), .CacheBusAdr(DCacheBusAdr), .CacheBusRW, .BusAtomic, .BusCMOZero, .CacheableOrFlushCacheM,
@@ -381,7 +382,8 @@ module lsu import cvw::*;  #(parameter cvw_t P) (
       mux3 #(P.LLEN) UnCachedDataMux(.d0(DCacheReadDataWordSpillM), .d1({LLENPOVERAHBW{FetchBuffer[P.XLEN-1:0]}}),
                                     .d2({{P.LLEN-P.XLEN{1'b0}}, DTIMReadDataWordM[P.XLEN-1:0]}),
                                     .s({SelDTIM, ~(CacheableOrFlushCacheM)}), .y(ReadDataWordMuxM));
-    end else begin : passthrough // No Cache, use simple ahbinterface instead of ahbcacheinterface
+    end else begin : passthrough
+      assign LSUWritePreview = '0; // No Cache, use simple ahbinterface instead of ahbcacheinterface
       logic [1:0] BusRW;                    // Non-DTIM memory access, ignore cacheableM
       logic [P.XLEN-1:0] FetchBuffer;
       assign BusRW = (~SelDTIM & ~HoldAccessM) ? LSURWM : 0;
@@ -401,6 +403,7 @@ module lsu import cvw::*;  #(parameter cvw_t P) (
       assign {DCacheStallM, DCacheCommittedM, DCacheMiss, DCacheAccess, DCacheReadDataWordM} = '0;
     end
   end else begin : nobus // block: bus, only DTIM
+    assign LSUWritePreview = '0;
     assign {LSUHWDATA, LSUHADDR, LSUHWRITE, LSUHSIZE, LSUHBURST, LSUHTRANS, LSUHWSTRB} = '0;
     assign DCacheReadDataWordM = '0;
     assign ReadDataWordMuxM = DTIMReadDataWordM;
