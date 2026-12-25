@@ -43,7 +43,10 @@ def wave(p, rows):
         return int(values[names[k]], 2)
 
     # Capture the final pre-reset half-cycle even when no further rising edge exists.
-    reset_ps = next((int(b["ps"]) - 5 for a, b in zip(rows, rows[1:]) if a["epoch"] != b["epoch"]), None)
+    reset_ps = next(
+        (int(rows[i]["ps"]) - 5 for i in range(1, len(rows)) if rows[i - 1]["epoch"] != rows[i]["epoch"]),
+        None,
+    )
     before_reset = {}
     times = {int(r["ps"]): r for r in rows}
     for l in subprocess.check_output(["fst2vcd", str(p / "wave.fst")]).decode().splitlines():
