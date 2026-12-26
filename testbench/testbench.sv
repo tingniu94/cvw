@@ -734,6 +734,9 @@ module testbench;
 `ifdef CVW_READ_START
                     .ENABLE_READ_START(1'b1),
 `endif
+`ifdef CVW_READ_ZERO
+                    .ENABLE_READ_ZERO(1'b1),
+`endif
 `ifdef CVW_WRITE_PIPELINE
                     .ENABLE_WRITE_PIPELINE(1'b1),
 `endif

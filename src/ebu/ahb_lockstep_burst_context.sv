@@ -15,6 +15,8 @@ module ahb_lockstep_burst_context #(
   // Explicit scheduler events, NOT unqualified HREADY or live IDLE/BUSY.
   input logic down_accept,down_complete,end_burst,compare_fault,
   input logic fast_accept,
+  input logic direct_request,
+  output logic direct_authorized,
   output logic continuation_legal,
   output logic fault,
   // bit0 shape/policy,1 alignment,2 boundary,3 sequence,4 address,
@@ -60,14 +62,20 @@ module ahb_lockstep_burst_context #(
     events[6]=end_burst && burst_active &&
       !((phase==DATA)&&down_complete&&(accepted_count==8));
     events[7]=compare_fault;
-    events[8]=(down_accept && phase!=ADDRESS && !fast_accept)||
+    events[8]=(down_accept && phase!=ADDRESS && !fast_accept && !direct_authorized)||
+              (direct_authorized && (!down_accept || down_complete || fast_accept))||
               (down_complete && phase!=DATA)||
               (fast_accept && !(down_accept && down_complete && continuation_legal));
   end
   assign continuation_legal=(phase==DATA) && burst_active && (accepted_count<8) &&
     (!saved_write || ENABLE_WRITE_PIPELINE) && !fault && !compare_fault && (reasons==0);
-  assign cmd_ready=HRESETn && !fault && (phase==READY) && consumer_ready && (events==0);
-  assign authorized=cmd_valid && cmd_ready && (reasons==0);
+  // In READY with no active burst, neither an old completion nor a SEQ
+  // continuation is possible. Check the new handshake separately from its grant.
+  wire pre_ready=HRESETn && !fault && phase==READY && consumer_ready && !compare_fault;
+  wire direct_ready=pre_ready && !burst_active && accepted_count==completed_count && !end_burst;
+  assign direct_authorized=direct_request && cmd_valid && direct_ready && reasons==0;
+  assign cmd_ready=direct_request ? direct_ready : pre_ready && events==0;
+  assign authorized=direct_authorized || (!direct_request && cmd_valid && cmd_ready && reasons==0);
   assign rejected=cmd_valid && cmd_ready && (reasons!=0);
   assign beat_pending=(phase!=READY);
   assign waiting_data=(phase==DATA);
@@ -95,11 +103,12 @@ module ahb_lockstep_burst_context #(
         if(events!=0) begin fault<=1;fault_reason<=events;end
         else if(rejected) begin fault<=1;fault_reason<=reasons;end
         else if(authorized) begin
-          phase<=ADDRESS;
+          phase<=direct_authorized && down_accept ? DATA : ADDRESS;
           if(!burst_active) begin
             burst_active<=(cmd_burst==5);
-            accepted_count<=0;completed_count<=0;
-            expected_addr<=cmd_addr;
+            accepted_count<=direct_authorized && down_accept ? 4'd1 : 4'd0;
+            completed_count<=0;
+            expected_addr<=direct_authorized && down_accept ? cmd_addr+ADDR_WIDTH'(8) : cmd_addr;
             step_bytes<=ADDR_WIDTH'(1)<<cmd_size;
             saved_write<=cmd_write;saved_size<=cmd_size;saved_prot<=cmd_prot;
           end

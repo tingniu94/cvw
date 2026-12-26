@@ -3,7 +3,7 @@
 module ahb_lockstep_guard #(
   parameter integer ADDR_WIDTH=56,DATA_WIDTH=64,
   parameter integer STRB_WIDTH=DATA_WIDTH/8,SEQ_WIDTH=32,
-  parameter bit ENABLE_WRITE_START=0, ENABLE_READ_START=0, ENABLE_INCR8=0, ENABLE_READ_PIPELINE=0, ENABLE_WRITE_FAST_RESPONSE=0, ENABLE_WRITE_PIPELINE=0,
+  parameter bit ENABLE_READ_ZERO=0, ENABLE_WRITE_START=0, ENABLE_READ_START=0, ENABLE_INCR8=0, ENABLE_READ_PIPELINE=0, ENABLE_WRITE_FAST_RESPONSE=0, ENABLE_WRITE_PIPELINE=0,
   parameter logic [ADDR_WIDTH-1:0] RAM_BASE='0, RAM_MASK='0
 )(
   input logic HCLK, HRESETn,
@@ -81,6 +81,12 @@ module ahb_lockstep_guard #(
   assign {valid_b,pre_data_b,pre_mask_b}=B_WritePreview;
   // Old response credit is independent of the new comparison.
   logic start_ready,start_check,start_match,start_claim,saved_match_valid;
+  logic direct_request,direct_authorized,previous_ready;
+  always_ff @(posedge HCLK or negedge HRESETn)
+    if(!HRESETn) previous_ready<=1;
+    else previous_ready<=M_HREADY;
+  // A stalled IDLE bundle must stay stable through the first ready edge.
+  assign direct_request=ENABLE_READ_ZERO && start_match && previous_ready && !preview_owner;
   logic [10:0] start_reason;
   request_t command;
 
@@ -194,12 +200,30 @@ module ahb_lockstep_guard #(
   end
   if(ENABLE_READ_START) begin : start_checks
     assert property (@(posedge HCLK) disable iff(!HRESETn)
-      start_match |-> start_claim && !pair_valid && !fast_accept && !down_accept && !saved_match_valid);
+      start_match |-> start_claim && !pair_valid && !fast_accept && !saved_match_valid &&
+        (down_accept==direct_authorized));
     assert property (@(posedge HCLK) disable iff(!HRESETn)
       start_claim |=> owner_seq==$past(pair_seq) && a_req_seq==owner_seq && b_req_seq==owner_seq &&
-        A_rsp_ready && B_rsp_ready && address_phase && !A_complete && !B_complete);
+        A_rsp_ready && B_rsp_ready && ($past(direct_authorized) ? data_phase : address_phase));
+    assert property (@(posedge HCLK) disable iff(!HRESETn)
+      start_claim && !direct_authorized |=> !A_complete && !B_complete);
     assert property (@(posedge HCLK) disable iff(!HRESETn)
       (|start_reason) |=> fault_valid && !authorized_dispatch && !down_accept);
+  end
+  if(ENABLE_READ_ZERO) begin : zero_checks
+    assert property (@(posedge HCLK) disable iff(!HRESETn)
+      direct_request |-> direct_authorized && start_claim && down_accept &&
+        M_HREADY && M_HTRANS==2'b10 && !M_HWRITE && !down_complete &&
+        !A_complete && !B_complete && !A_rsp_ready && !B_rsp_ready &&
+        !fault_valid && !policy_reject && !write_start_claim &&
+        {M_HADDR,M_HWRITE,M_HSIZE,M_HBURST,M_HPROT,M_HTRANS,M_HMASTLOCK}==
+        {A_HADDR,A_HWRITE,A_HSIZE,A_HBURST,A_HPROT,A_HTRANS,A_HMASTLOCK});
+    assert property (@(posedge HCLK) disable iff(!HRESETn)
+      direct_authorized |=> pair_seq==$past(pair_seq)+1'b1 &&
+        output_backend.context_active && output_backend.context_accepted==1 &&
+        output_backend.context_completed==0 && output_backend.expected_addr==$past(A_HADDR)+ADDR_WIDTH'(8));
+    assert property (@(posedge HCLK) disable iff(!HRESETn)
+      direct_authorized |=> !M_HREADY || M_HRESP || (down_complete && A_complete && B_complete));
   end
 
   assign check_preview=ENABLE_WRITE_PIPELINE && fast_release && M_HWRITE &&
@@ -376,7 +400,7 @@ module ahb_lockstep_guard #(
     .ENABLE_WRITE_PIPELINE(ENABLE_WRITE_PIPELINE),.ENABLE_READ_PIPELINE(ENABLE_READ_PIPELINE),.ENABLE_WRITE_FAST_RESPONSE(ENABLE_WRITE_FAST_RESPONSE),
     .RAM_BASE(RAM_BASE),.RAM_MASK(RAM_MASK)) output_backend(
     .HCLK,.HRESETn,.preview_data(pre_data_a),.preview_strb(pre_mask_a),.inhibit(cmp_fault || (|sticky_reason)),.match_valid,.match_ready,.start_ready,.match_seq((start_match || write_start_match) ? pair_seq : result_seq),
-    .fast_release,.fast_accept,.fast_response_ready,.preview_match,
+    .fast_release,.fast_accept,.fast_response_ready,.preview_match,.direct_request,.direct_authorized,
     .preview_seq(pair_seq),.preview_addr(A_HADDR),.preview_write(A_HWRITE),
     .preview_lock(A_HMASTLOCK),.preview_size(A_HSIZE),.preview_burst(A_HBURST),
     .preview_trans(A_HTRANS),.preview_prot(A_HPROT),

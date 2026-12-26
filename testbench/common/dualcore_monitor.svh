@@ -86,7 +86,7 @@
           (dut.lockstep_guard.fast_accept&&dut.lockstep_guard.preview_match),"authorization_without_match");dual_authorized++;dual_last_authorized=dual_authorized-1;
       end
       if(dual_accept) begin
-        dual_require(!dual_data_owned&&dual_authorized==dual_accepted+1&&(dut.lockstep_guard.fast_accept ? dut.lockstep_guard.pair_seq : dual_owner)==32'(dual_accepted),"address_owner");
+        dual_require(!dual_data_owned&&dual_authorized==dual_accepted+1&&((dut.lockstep_guard.fast_accept || dut.lockstep_guard.direct_authorized) ? dut.lockstep_guard.pair_seq : dual_owner)==32'(dual_accepted),"address_owner");
         dual_pending_seq=dual_accepted;dual_accepted++;dual_data_owned=1;dual_data_write=HWRITE;
         if(HBURST==5) begin
           if(HTRANS==2) begin dual_require(dual_burst_left==0,"early_nonseq");dual_burst_left=8;dual_expected_addr=HADDR;end

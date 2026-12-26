@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 // Two AHB managers, real Guard and RAM with selectable wait and error responses.
-module write_stress_tb #(parameter integer NATIVE_LAT=0, parameter bit R1=0, T2=0);
+module write_stress_tb #(parameter integer NATIVE_LAT=0, parameter bit R1=0, T2=0, ZERO=0);
   localparam bit PIPE=1,READ_FAST=1,WRITE_FAST=1;
   import cvw::*;
   `include "config.vh"
@@ -28,7 +28,7 @@ module write_stress_tb #(parameter integer NATIVE_LAT=0, parameter bit R1=0, T2=
   logic [DW+SW:0] preview[2],local_preview[2];
   ahb_lockstep_guard #(.ADDR_WIDTH(AW),.DATA_WIDTH(DW),.STRB_WIDTH(SW),.SEQ_WIDTH(8),.ENABLE_INCR8(1),
     .ENABLE_WRITE_START(T2 && NATIVE_LAT==0),
-    .ENABLE_READ_START(R1 && NATIVE_LAT==0),.ENABLE_WRITE_PIPELINE(PIPE),.ENABLE_READ_PIPELINE(READ_FAST),
+    .ENABLE_READ_ZERO(ZERO && NATIVE_LAT==0),.ENABLE_READ_START(R1 && NATIVE_LAT==0),.ENABLE_WRITE_PIPELINE(PIPE),.ENABLE_READ_PIPELINE(READ_FAST),
     .ENABLE_WRITE_FAST_RESPONSE(WRITE_FAST),.RAM_BASE(AW'(P.UNCORE_RAM_BASE)),
     .RAM_MASK(AW'(P.UNCORE_RAM_RANGE))) dut(
     .A_grant(2'b10), .B_grant(2'b10),

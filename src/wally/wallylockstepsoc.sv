@@ -27,7 +27,7 @@
 // and limitations under the License.
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
-module wallylockstepsoc import cvw::*; #(parameter cvw_t P, parameter bit ENABLE_READ_PIPELINE=0, ENABLE_WRITE_FAST_RESPONSE=0, ENABLE_WRITE_PIPELINE=0, ENABLE_READ_START=0, ENABLE_WRITE_START=0)  (
+module wallylockstepsoc import cvw::*; #(parameter cvw_t P, parameter bit ENABLE_READ_PIPELINE=0, ENABLE_WRITE_FAST_RESPONSE=0, ENABLE_WRITE_PIPELINE=0, ENABLE_READ_START=0, ENABLE_WRITE_START=0, ENABLE_READ_ZERO=0)  (
   input  logic                clk,
   input  logic                reset_ext,        // external asynchronous reset pin
   output logic                reset,            // reset synchronized to clk to prevent races on release
@@ -132,6 +132,8 @@ module wallylockstepsoc import cvw::*; #(parameter cvw_t P, parameter bit ENABLE
     .STRB_WIDTH(P.XLEN/8), .SEQ_WIDTH(32), .ENABLE_INCR8(1), .ENABLE_READ_PIPELINE(ENABLE_READ_PIPELINE),
     .ENABLE_WRITE_START(ENABLE_WRITE_START && P.UNCORE_RAM_SUPPORTED && P.RAM_LATENCY==0),
     .ENABLE_READ_START(ENABLE_READ_START && P.UNCORE_RAM_SUPPORTED && P.RAM_LATENCY==0),
+    .ENABLE_READ_ZERO(ENABLE_READ_ZERO && P.UNCORE_RAM_SUPPORTED && P.RAM_LATENCY==0 &&
+                      P.BURST_EN && P.AHBW==64 && !P.EXT_MEM_SUPPORTED),
     .ENABLE_WRITE_PIPELINE(ENABLE_WRITE_PIPELINE && P.UNCORE_RAM_SUPPORTED),
     .ENABLE_WRITE_FAST_RESPONSE(ENABLE_WRITE_FAST_RESPONSE && P.UNCORE_RAM_SUPPORTED),
     .RAM_BASE(P.PA_BITS'(P.UNCORE_RAM_BASE)), .RAM_MASK(P.PA_BITS'(P.UNCORE_RAM_RANGE))) lockstep_guard (

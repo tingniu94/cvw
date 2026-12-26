@@ -19,6 +19,8 @@ module ahb_lockstep_output #(
   input logic [3:0] preview_prot,
   output logic fast_release,fast_accept,
   input logic match_valid,
+  input logic direct_request,
+  output logic direct_authorized,
   output logic match_ready,start_ready,
   input logic [SEQ_WIDTH-1:0] match_seq,
   input logic [ADDR_WIDTH-1:0] cmd_addr,
@@ -80,12 +82,13 @@ module ahb_lockstep_output #(
       .cmd_burst(use_preview ? preview_burst : cmd_burst),
       .cmd_trans(use_preview ? preview_trans : cmd_trans),
       .cmd_prot(use_preview ? preview_prot : cmd_prot),
-      .fast_accept,.continuation_legal,
+      .fast_accept,.continuation_legal,.direct_request,.direct_authorized,
       .down_accept,.down_complete,.end_burst(1'b0),.compare_fault(inhibit),
       .fault(context_fault),.fault_reason(),.burst_active(context_active),
       .beat_pending(),.waiting_data(),.beat_index(),.accepted_count(context_accepted),
       .completed_count(context_completed),.expected_addr);
   end else begin : single_mode
+    assign direct_authorized=0;
     assign context_fault=0;
     assign context_active=0;
     assign context_accepted=0;
@@ -126,7 +129,7 @@ module ahb_lockstep_output #(
   assign fast_accept=(use_preview && preview_seq==owner_seq+1'b1 &&
     context_accepted==context_completed+1'b1 && !wait_seen && preview_match && continuation_legal) === 1'b1;
   assign authorized_dispatch=saved_authorization || fast_accept;
-  assign address_phase=HRESETn&&((state==ADDRESS)||fast_accept);
+  assign address_phase=HRESETn&&((state==ADDRESS)||fast_accept||direct_authorized);
   assign cmd_last_byte={1'b0,cmd_addr}+((({{ADDR_WIDTH{1'b0}},1'b1}<<cmd_size)<<3)-1'b1);
   assign cmd_last_write_byte={1'b0,cmd_addr}+(({{ADDR_WIDTH{1'b0}},1'b1}<<cmd_size)-1'b1);
   assign data_phase=HRESETn&&(state==DATA);
@@ -135,17 +138,18 @@ module ahb_lockstep_output #(
   // remaining burst in cycle 2. Keep the old data owner/control intact;
   // error_seen stays set through response release/HALTED until common reset.
   // AHB-Lite permits this HTRANS change despite the preceding ERROR stall.
-  assign M_HTRANS=!HRESETn ? 2'b00 : fast_accept ? 2'b11 : address_phase ? owner_trans :
+  assign M_HTRANS=!HRESETn ? 2'b00 : direct_authorized ? cmd_trans :
+                  fast_accept ? 2'b11 : address_phase ? owner_trans :
                   error_seen ? 2'b00 : busy_gap ? 2'b01 : 2'b00;
-  assign M_HADDR=(fast_accept || busy_gap) ? expected_addr : owner_addr;
+  assign M_HADDR=direct_authorized ? cmd_addr : (fast_accept || busy_gap) ? expected_addr : owner_addr;
   // This is the NEXT (IDLE) address direction during the old write data phase.
-  assign M_HWRITE=ENABLE_INCR8 ? owner_write : address_phase&&owner_write;
-  assign M_HSIZE=owner_size;
-  assign M_HBURST=ENABLE_INCR8 ? owner_burst : 3'b000;
-  assign M_HPROT=owner_prot;
-  assign M_HMASTLOCK=1'b0;
-  assign M_HWDATA=owner_wdata;
-  assign M_HWSTRB=owner_write ? owner_strb : '0;
+  assign M_HWRITE=direct_authorized ? cmd_write : ENABLE_INCR8 ? owner_write : address_phase&&owner_write;
+  assign M_HSIZE=direct_authorized ? cmd_size : owner_size;
+  assign M_HBURST=direct_authorized ? cmd_burst : ENABLE_INCR8 ? owner_burst : 3'b000;
+  assign M_HPROT=direct_authorized ? cmd_prot : owner_prot;
+  assign M_HMASTLOCK=direct_authorized && cmd_lock;
+  assign M_HWDATA=direct_authorized ? '0 : owner_wdata;
+  assign M_HWSTRB=!direct_authorized && owner_write ? owner_strb : '0;
   assign down_accept=address_phase&&M_HREADY;
   assign down_complete=data_phase&&M_HREADY;
   // Neither consumer can consume alone. Ingress ready is state-based and
@@ -214,7 +218,7 @@ module ahb_lockstep_output #(
             ram_write<=ENABLE_WRITE_FAST_RESPONSE && cmd_write &&
               (cmd_addr & ~RAM_MASK)==RAM_BASE && !cmd_last_write_byte[ADDR_WIDTH] &&
               (cmd_last_write_byte[ADDR_WIDTH-1:0] & ~RAM_MASK)==RAM_BASE;
-            state<=ADDRESS;
+            state<=direct_authorized && down_accept ? DATA : ADDRESS;
           end
         end
         ADDRESS: if(M_HREADY) state<=DATA;

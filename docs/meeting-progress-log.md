@@ -504,3 +504,1143 @@ Branch ahb-lockstep-step3，HEAD 4ae526608796a02d882f4854ec2ef9fde43ce2ac。保�
 Verilator 5.036 重新 Build。111RT Dirty 776 cycles，8/8 Write 使用 T2，Startup 2、回覆 3、8/10，56 WW、64 WE、20,480 bytes 相符。Hello 11646，Read-heavy 619。111T Dirty 798。C321–331 為 3440–3540 ps。W1 四模式、W2 各 135 案、W3 十組、W4 各 52 命中、R1 各 4 真核 Read Fault、3I-1 三組通過。首筆 Raw 四案零 WE。修正 Trace、Replay、Intent 與 Build Runner，原始失敗檔保留。真核 Skew、Timeout、Rollback、Recovery、實體分析 Pending，F2b NOT_MET。停止待審。
 
 [技術報告](ahb-dual-core-write-pipeline-w5-2.md) · [codex-prompt.md](../artifacts/ahb-lockstep-write-pipeline/w5-2-run-001/codex-prompt.md) · [codex-summary.md](../artifacts/ahb-lockstep-write-pipeline/w5-2-run-001/codex-summary.md) · [commands.log](../artifacts/ahb-lockstep-write-pipeline/w5-2-run-001/commands.log) · [file-change-summary.md](../artifacts/ahb-lockstep-write-pipeline/w5-2-run-001/file-change-summary.md) · [timing-diagram.svg](../artifacts/ahb-lockstep-write-pipeline/w5-2-run-001/timing-diagram.svg) · [regression.csv](../artifacts/ahb-lockstep-write-pipeline/w5-2-run-001/regression.csv) · [performance-summary.csv](../artifacts/ahb-lockstep-write-pipeline/w5-2-run-001/performance-summary.csv) · [evidence-index.json](../artifacts/ahb-lockstep-write-pipeline/w5-2-run-001/evidence-index.json)
+
+
+## 2026-12-26｜W5-3 Zero-Startup Read 與 Cross-Burst Overlap
+
+W5-2 已由使用者 Commit 與 Push。f011d16e9 為 Python 3.9/3.13 Ruff 修正，CI 由使用者確認。工作目標為核對現有 FST 與設計候選。使用 fst2vcd 與 Python Replay，保留錯誤與修正記錄。報告含各 Edge、Signal Dependency 與驗收條件。
+
+<details>
+<summary>完整 Codex 指令</summary>
+
+# Step W5-3：Zero-Startup Read 與 Cross-Burst Overlap 可行性分析
+
+請全程使用繁體中文回覆，保留英文技術名詞、Signal、Module、Source code 與檔案路徑，遵守專題既有規範及適用範圍內的 AGENTS.md。
+
+本次正式授權 W5-3。
+
+本階段僅進行唯讀 RTL 分析、現有 Waveform/Ledger 重播、效能差距分析與架構設計提案。
+
+尚未授權修改功能 RTL 或實作 R0、Cross-Burst Overlap。
+
+本輪專題進度預計在 W5-4 完成一項安全且具有實質效能收益的優化後暫停，整理 Meeting 報告。但必須先完成 W5-3 審查，再決定 W5-4 的實作方向。
+
+依照教授安排：
+- 效能以 Single Core 為目標。
+- Synthesis、STA、Area、Fmax 留到專題後期。
+- 不安裝 CAD Tools。
+- 不修改原始 CPU 五級 Pipeline。
+- 不新增 AHB Phase。
+- 不自行 Commit。
+- 不進入 W5-4。
+
+## 1. 確認目前 Git 與專題狀態
+
+先執行：
+
+git branch --show-current
+git status --short
+git log --oneline -6
+git rev-parse HEAD
+git show --stat HEAD
+
+最新 Git 狀態：
+
+Repository：
+https://github.com/tingniu94/cvw
+
+Branch：
+ahb-lockstep-step3
+
+最新 HEAD：
+f011d16e9
+
+最近三個 Commit：
+
+f011d16e9 Fix Python 3.9/3.13 Ruff compatibility in write stress runner
+1c503236c Complete W5-2 AHB lockstep read and write startup optimization
+4ae526608 Complete Step 3I-1 native fault injection and manual CPU validation
+
+W5-2 已由我手動 Commit 與 Push。
+
+GitHub Actions 原本 Python 3.13 因 RUF007 失敗，已修改 run_write_stress.py 的相鄰資料比較方式，保留 Python 3.9 相容性。
+
+使用者已確認 CI 修正成功。
+
+檢查 f011d16e9 的實際 Diff，確認只修改 Python Runner，不影響功能 RTL。
+
+歷史 W5-2 測試證據的 HEAD 為：
+
+4ae526608796a02d882f4854ec2ef9fde43ce2ac
+
+不要因 HEAD 更新而直接判定舊證據失效，應核對 Source、Config、Workload Manifest。
+
+閱讀：
+- W0～W5-2 技術報告。
+- docs/meeting-progress-log.md。
+- W5-0 candidate-design.md。
+- W5-1、W5-2 evidence-index.json。
+- W5-2 真 CPU FST、CSV、Owner Ledger。
+- 最新 Guard、Ingress、Pair、Comparator、Burst Context、F1、Output、EBU 與 RAM RTL。
+- 相關 Testbench、Runner 與 Feature Flag。
+
+保留所有 artifacts、backups、未追蹤檔案、歷史資料及原始 Waveform。
+
+確認未追蹤的 src/ebu/ahb_guard.sv 是否仍為目前設計的有效依賴，但不刪除或移動。
+
+Git 由我自行管理。
+
+不得執行：
+- git add
+- git commit
+- git push
+- git checkout
+- git reset
+- git clean
+- git stash
+
+## 2. W5-2 最新實測基準
+
+模式：
+- 111：Read Fast Path、Write Fast Response、Write Look-ahead。
+- 111R：111 + R1 Read Startup。
+- 111RT：111R + T2 Write Startup。
+
+| Workload | Single | Legacy | 111 | 111R | 111RT |
+|---|---:|---:|---:|---:|---:|
+| Hello Wally | 11588 | 12768 | 11702 | 11646 | 11646 |
+| Read-heavy | 584 | 1984 | 689 | 619 | 619 |
+| Dirty Writeback | 745 | 1647 | 814 | 792 | 776 |
+
+目前 111RT Dirty Writeback：
+- 776 cycles。
+- 每核 Retired Instructions = 439。
+- CPI = 1.768。
+- Stall = 253 cycles。
+- Guard Wait = 33 cycles。
+- 8 個 Write INCR8 Burst。
+- 56 次 Write-to-Write Overlap。
+- 64 次正確 Physical RAM Write。
+- 20,480 bytes RAM 逐 Byte 比對通過。
+
+目前 INCR8：
+- Single Read/Write：8/8 cycles。
+- R1 Read：8/9 cycles。
+- T2 Write：8/10 cycles。
+- Saved Read：8/11 cycles。
+- Saved Write：8/12 cycles。
+
+R1：
+- 79/84 個 Read Burst 使用快速首筆路徑。
+- 其餘 5 個 Fallback。
+
+T2：
+- Dirty 的 8/8 個 Write Burst 符合資格。
+- Startup 4 → 2 cycles。
+- 保留每組 7 次 Write Overlap。
+
+W4 Regression：
+- OFF/ON 各 52 個命中 Fault 案通過。
+- 首筆 4 個 Raw Fault 零 Physical WE。
+- 8 個 Late Raw Fault 保留合法 Prefix。
+- 無未授權下游接受、錯誤或重複 RAM Write。
+
+完整 F2b 仍為 NOT_MET。
+
+真 Core Timing Skew、Timeout、Rollback、Recovery、STA、Synthesis、Area、Fmax 仍為 Pending。
+
+## 3. W5-3-1：重建剩餘效能差距
+
+使用 W5-2 的真 CPU FST、Controller Intent、per-burst.csv、fallback-reasons.csv、Owner/Response/Physical Write Ledger。
+
+以實際 Rising Edge、AHB Handshake 與 Transaction Owner 重建。
+
+### A. Read-heavy
+
+確認：
+- Single = 584 cycles。
+- 111RT = 619 cycles。
+- 35 個 Read INCR8 Burst。
+- 每組額外 1 cycle Startup。
+- Burst 以外合計 304 cycles。
+
+確認剩餘 35 cycles 是否全部來自 R1 Startup。
+
+### B. Dirty Writeback
+
+確認：
+
+776 - 745 = 31 cycles
+
+目前分析為：
+
+8×2 + 11×1 + 2×3 - 2 = 31
+
+其中：
+- 8 個 T2 Write Burst，各多 2 cycles。
+- 11 個 R1 Read Burst，各多 1 cycle。
+- 2 個 Saved Read Burst，各多 3 cycles。
+- 扣除 Single 原有兩次 Write-to-Read Wait。
+
+使用真 CPU Waveform 驗證以上分解。
+
+尤其追蹤 W5-2 的 C331、C674：
+
+- 舊 Write Owner 完成時間。
+- Physical RAM WE。
+- A/B Response Credit。
+- Context accepted/completed。
+- 下一筆 Read NONSEQ。
+- 下一筆 Address、Control、Grant、Sequence。
+- A/B/M HREADY。
+- F1 Authorization。
+- 為何無法使用 R1。
+
+### C. Hello Wally
+
+分析：
+- 3 個 wait_seen Fallback。
+- 692 次 UART polling。
+- 37 筆 UART SINGLE Write。
+- 是否存在可安全改善的 Startup。
+
+不要將 UART polling 次數假設為固定。
+
+逐一區分：
+1. Controller Request Intent。
+2. 首次有效 HTRANS。
+3. Core-facing Acceptance。
+4. M Acceptance。
+5. M Completion。
+6. A/B Response。
+
+不得藉延後 HTRANS 隱藏 Startup Latency。
+
+優先使用現有同版 Source 的 Waveform 與獨立 Replay。
+
+若證據不足，可使用現有未修改的 Verilator Runner，在新目錄重跑必要代表性基準。
+
+不需要再次執行全部 Regression。
+
+若未重新執行 Simulation，清楚標示使用既有證據，不宣稱為新實測。
+
+## 4. W5-3-2：R0 Read 可行性分析
+
+目前 R1：
+
+U：
+A/B 接受 NONSEQ。
+Live Compare。
+F1 Authorization。
+保存 Owner Q。
+
+U+1：
+M 接受首筆 Read Address。
+
+U+2：
+M 完成首筆 Read。
+A/B 收到 Response。
+下一筆 SEQ Overlap。
+
+R1 的額外 Startup 為 1 cycle。
+
+研究 R0：
+
+U：
+A/B 的完整 Address/Control 比對。
+通過 F1 Authorization。
+M 在同一個 Rising Edge 合法接受首筆 Read Address。
+同步保存正確 Owner。
+
+U+1：
+M 完成首筆 Read。
+A/B 收到 Response。
+下一筆 SEQ Overlap。
+
+理論目標：
+- Startup = 0 cycle。
+- Request Intent 到首筆 Response = 1 cycle。
+- Downstream/Core-facing = 8/8 cycles。
+- 保留 7 次 Address/Data Overlap。
+
+### A. 初版 Qualification
+
+只研究：
+- RAM Read。
+- rv64gc。
+- 64-bit AHB。
+- BURST_EN=1。
+- RAM_LATENCY=0。
+- 完整、64-byte 對齊的 INCR8。
+- NONSEQ。
+- HSIZE=3。
+- 相同且合法的 IFU 或 LSU Grant。
+- 雙側同緣有效接受。
+- 完整 Address/Control/Sequence 相符。
+- Ingress、Comparator、Output、Context 空閒。
+- 無舊 Owner、Credit、wait_seen、Error 或 Fault。
+
+初版排除：
+- MMIO。
+- SINGLE。
+- 非 RAM。
+- Write。
+- Lock。
+- Timing Skew。
+- Cross-Burst。
+
+### B. 具體 RTL 分析
+
+分析是否能在不跳過 F1 的情況下，使：
+
+Live Compare → F1 Authorization → M Address
+
+在同一個 cycle 完成。
+
+必須確認 M Address 在 Rising Edge 前已有效且穩定。
+
+不可使用同一個 Rising Edge 更新後的 Q，假裝 M 已經在該 Rising Edge 接受。
+
+列出完整實際訊號依賴，包括：
+
+HREADY → HTRANS → EBU mux → Comparator → F1 → M_HADDR/HTRANS
+
+以及可能的：
+
+M_HREADY → A/B_HREADY
+
+分析是否產生組合迴路。
+
+必須確保：
+- 完整 MATCH 與 Authorization 先於 M Acceptance。
+- 不將未授權交易送往 Shared Uncore。
+- 不跳過任何既有合法性檢查。
+- 不只比較部分欄位。
+- 不提前回覆。
+- 不重複 Capture、Pair、Authorization、Response。
+- 不重複推進 Sequence。
+- 不遺失已接受交易。
+
+### C. Wait 與 Fallback
+
+若 M_HREADY=0：
+
+分析：
+- Address/Control 如何保持穩定。
+- 雙側已接受的 Request 如何保存。
+- Direct Path 是否需要轉換至 Saved Path。
+- Owner Q、Context、Response Credit 如何更新。
+- 是否可能非法撤回已提出的 Address。
+- 是否可能重複送出 M Transaction。
+
+R0 不能只在無 Wait 的理想 Waveform 正確。
+
+必須提出 Wait、Skew、ERROR、Reset、Mismatch、Sticky Fault 的安全設計。
+
+若無法證明可行，明確列為不可行或待驗證。
+
+不得為了達到 0 cycle 而修改原 CPU、破壞 AHB 協定或跳過 F1。
+
+本次不進行實作。
+
+## 5. W5-3-3：Cross-Burst R1 可行性分析
+
+研究舊 Write Burst 最後一筆完成時，是否能同拍處理下一個 Read Burst 的首筆比對與授權。
+
+特別使用 Dirty Writeback 的 C331、C674 真 CPU 證據。
+
+候選流程：
+
+U：
+- 舊 Write 正確完成。
+- Physical RAM WE 使用舊 Owner Q。
+- A/B 舊 Response 正確結算。
+- 同拍接受新的 Read NONSEQ。
+- 比對新 Read Address/Control/Sequence。
+- 通過 F1 才保存新 Owner Q。
+
+U+1：
+M 接受新 Read Address。
+
+U+2：
+M 完成新 Read 首筆。
+A/B 收到 Response。
+
+分析：
+- 舊 Owner 與新 Owner 如何交接。
+- Context accepted/completed 如何更新。
+- F1 是否能合法授權新 Burst。
+- Sequence 是否正確。
+- 舊 Response Credit 不被新 Request 覆蓋。
+- 舊 RAM Write Data、Mask、Address 不被新 Owner 污染。
+- RAM 單埠 Write-to-Read 衝突。
+
+若新 Read 出現 Mismatch：
+- 舊已授權 Write 仍可合法完成。
+- 新 Read 不得取得未授權的 M Acceptance。
+- Sticky Fault 正確鎖存。
+
+另分析：
+- Read-to-Read。
+- Read-to-Write。
+- Write-to-Read。
+- Write-to-Write。
+
+但初版只優先考慮有真 CPU 證據的 Write-to-Read。
+
+不可為跨 Burst 優化而提前授權首筆 Write。
+
+R1 Cross-Burst 與 R0 Read 應可獨立評估，不假設兩者必須同時實作。
+
+Hello Wally 三個 wait_seen Fallback 需另外分析，不直接移除原保護條件。
+
+## 6. W5-3-4：理論效能與風險比較
+
+比較以下方案：
+
+A. 保留 W5-2。
+B. R0 Read。
+C. Cross-Burst R1。
+D. R0 + Cross-Burst 的可能組合。
+
+逐 Workload、逐 eligible Burst 計算：
+- Baseline。
+- 預計節省 cycles。
+- 預計 Total Cycles。
+- 相對 Single Core 差距。
+- 相對 W5-2 改善。
+- 適用條件。
+- Fallback。
+- 安全性風險。
+- 組合路徑風險。
+- RTL 修改複雜度。
+
+R0 Read-heavy：
+
+619 - 35 = 584 cycles
+
+前提是 35 個 R1 Read Burst 全部符合 R0 資格，其他成本不變。
+
+R0 Dirty：
+
+776 - 11 = 765 cycles
+
+前提是 11 個原本使用 R1 的 Read Burst 全部符合 R0 資格，其餘成本不變。
+
+Cross-Burst R1 Dirty：
+
+776 - 4 = 772 cycles
+
+前提是兩個 Saved Read Burst 的 Startup 均從 3 降到 1，其他成本不變。
+
+以上是理論目標，不是實測。
+
+不可把兩種優化的收益直接相加，必須考慮實際資格、交易時序與 RAM Wait 變動。
+
+Hello Wally 必須考慮 UART polling 次數變動。
+
+另外說明：
+- T2 Write 目前為何仍有 2 cycles Startup。
+- 首筆 Raw Write Data 的安全限制。
+- 是否值得停止進一步 Write Startup 優化。
+
+本階段不實作 T1 Write。
+
+## 7. W5-4 建議與驗收提案
+
+完成分析後，推薦以下其中一項：
+
+方案 A：
+W5-4 實作 R0 Read。
+
+方案 B：
+W5-4 實作 Cross-Burst R1。
+
+方案 C：
+保留 W5-2，暫停效能優化，整理 Meeting 並規劃後續 Fault Validation。
+
+優先評估 R0，因為 Read-heavy 有機會達到 Single Core 的 584 cycles。
+
+但若：
+- 組合迴路風險太高。
+- 需要破壞既有 F1。
+- 需要修改原 CPU Pipeline。
+- 會失去 Fault Containment。
+- Owner/Credit 無法安全結算。
+- 必須大幅重寫已通過測試的架構。
+
+則不推薦實作。
+
+對推薦方案提出：
+1. 最小 RTL 修改範圍。
+2. 獨立 Feature Flag，預設 OFF。
+3. 新舊架構圖。
+4. 逐 Rising Edge Timing Diagram。
+5. Signal Dependency Graph。
+6. Qualification 與 Fallback。
+7. Assertions。
+8. Verilator Directed Test。
+9. 真雙核心三個 Workload Benchmark。
+10. W1～W5-2 Regression。
+11. W4 52 個命中 Fault 案。
+12. 首筆 Raw Fault 零 WE。
+13. Late Raw 合法 Prefix。
+14. 手動植錯介面。
+15. PASS/FAIL/Pending 驗收門檻。
+
+R0 若實作，必須實際驗證：
+- U 緣 M Acceptance。
+- U+1 Response。
+- 8/8 cycles。
+- 7 次真正 Overlap。
+- 不提前送未授權交易。
+
+Cross-Burst 若實作，必須驗證：
+- 舊 Owner 正確完成。
+- 新 Owner 同緣合法保存。
+- 新舊 Data/Address/Credit 無錯配。
+- 未授權 Side Effect = 0。
+
+以上僅為下一階段提案。
+
+未取得我的授權，不得進入 W5-4。
+
+## 8. 開發紀錄與證據保存
+
+新增：
+
+artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/
+
+若已存在，使用下一個尚未使用的 Run 編號。
+
+保存：
+- codex-prompt.md
+- codex-summary.md
+- commands.log
+- initial-status.txt
+- final-status.txt
+- initial.diff
+- final.diff
+- source-config-workload-manifest.json
+- replay-baseline.csv
+- remaining-cost-breakdown.csv
+- first-beat-edge-table.csv
+- cross-burst-edge-table.csv
+- candidate-design.md
+- signal-dependency.md
+- risk-matrix.csv
+- theoretical-performance.csv
+- architecture.svg
+- timing-diagram.svg
+- evidence-index.json
+- summary.json
+
+新增技術報告：
+
+docs/ahb-dual-core-write-pipeline-w5-3.md
+
+追加：
+
+docs/meeting-progress-log.md
+
+記錄：
+- 日期與 Step。
+- 最新 Git Commit。
+- GitHub CI 修正。
+- 本次工作目標。
+- 完整 Codex 指令及回覆。
+- 分析方式。
+- Waveform 與交易證據。
+- 架構候選方案。
+- 理論效能。
+- 安全性及風險。
+- PASS/FAIL/Pending。
+- 下一階段建議。
+
+每完成一個子階段立即保存 Checkpoint，避免 Codex 額度中斷造成資料遺失。
+
+不得覆寫、刪除舊 Run。
+
+開始及結束核對 Source Hash，證明未修改功能 RTL、原 TB、Config 或 Workload。
+
+## 9. 最終回覆格式
+
+1. W5-3 結論與分析範圍。
+2. 最新 Git 與 CI 狀態。
+3. W5-2 剩餘效能差距的實際證據。
+4. R0 Read 候選架構與逐拍 Timing。
+5. R0 的 HREADY、F1、Owner、Credit 依賴。
+6. R0 可行性與組合迴路風險。
+7. Cross-Burst R1 候選架構。
+8. 真 CPU 兩個 Write-to-Read 邊界證據。
+9. 三 Workload 理論效能比較。
+10. 推薦 W5-4 方案及理由。
+11. RTL 最小修改與 Verilator 驗收提案。
+12. Git、開發紀錄與證據位置。
+13. 尚未完成項目。
+14. 45～60 秒 Meeting 口頭摘要。
+
+完成 W5-3 後停止，等待審查。
+
+不修改功能 RTL。
+不進入 W5-4。
+不自行 Commit。
+不執行 STA。
+不捏造測試數據。
+不宣稱完整 F2b 已完成。
+
+</details>
+
+<details>
+<summary>Codex 回覆與審查摘要</summary>
+
+# W5-3 審查摘要
+
+1. **結論**。完成 W5-2 六份真 CPU FST 的獨立 Replay 與 RTL 分析。建議 W5-4 優先評估 R0 Read，前提是 F1 能在無回授下完成同拍授權。候選方案均待實作驗證。
+2. **Git、CI**。ahb-lockstep-step3 的 HEAD 為 f011d16e991a7e0cd1bad294f49f39f218a5eeb9。Diff 僅改 run_write_stress.py 的相鄰 Epoch 比較。CI 成功依使用者確認。歷史 Manifest 唯一差異為該 Runner。舊 ahb_guard.sv 未列入現行 Build。未找到適用的 AGENTS.md。
+3. **剩餘成本**。Read-heavy 35 個 R1 各多 1 cycle，Burst 外都是 304。Dirty 8×2+11×1+2×3−2=31，Burst 外都是 575。Hello 差距為 42 個 Burst cycles 與 16 個其他 cycles。Single 與 111RT 的 UART polling 分別為 1216、692，Write 都是 37。
+4. **R0**。U 同緣 A/B/M 接受，F1 必須在緣前核准 live Address，U+1 雙 Response 與下一 SEQ，U+8 尾筆。目標 8/8、7 次 Overlap。79 個原 R1 首筆符合既有 Waveform 資格篩選。
+5. **Owner 與 Credit**。U 保存 Owner Q、DATA 1/0，兩側 WAIT_RESPONSE。U+1 以舊序號、雙 Credit、M_HREADY 和無 ERROR 判定成功。禁止以新 Claim 控制 EMPTY 的 HREADY。
+6. **可行性**。直接接線會形成 authorized → down_accept → events[8] → cmd_ready → authorized。前置授權要使用原 F1 合法性和獨立狀態，握手另作稽核。U 遇 M Stall 保留 M bundle，雙側已接請求走 Saved。U+1 Stall 持有已授權 Owner，禁止重發。
+7. **Cross-Burst**。U 以舊 Q 完成 WE 和雙回覆，另以 F1 首筆規則核准新 Read。U+1 才送 M，U+2 回覆。當拍 Mismatch 或 Late Raw 問題禁止新授權，保留舊合法結算。
+8. **Dirty 邊界**。C331、C674 分別為 Owner 55→56、127→128，兩拍均有合法 WE 和雙 Credit，Context 8/7，無新 M Acceptance。Single C323、C652 同拍送 Read，下一拍各有一個 RAM Wait。
+9. **理論效能**。依序為 Read-heavy、Dirty、Hello。A 保留 619/776/11646，B R0 為 584/765/11613，C Cross 為 619/772/11646，D 兩者為 584/761/11613。Hello 估值假定其他間隔不變，Polling 會影響總量。D 需讓兩個重排邊界仍符合資格。
+10. **推薦**。R0 對 Read-heavy 的潛在改善為 5.654%，Cross 僅在 Dirty 節省 4 cycles。保留 T2 與三個 wait_seen Fallback。若無法安全切斷迴路，維持 W5-2。
+11. **驗收**。獨立預設 OFF 的 ENABLE_READ_ZERO，最小範圍為 Guard、F1、Output、Top、TB 和 Runner。Verilator 驗證實際握手、Wait、Skew、ERROR、Reset、Sticky Fault、三 Workload 及 W1～W5-2 Regression。重定位 W4 52 命中案，首筆 Raw 四案零 WE，Late Raw 八案僅合法 Prefix。保留手動植錯介面、56 WW、64 WE、20,480 bytes。
+12. **紀錄**。docs/ahb-dual-core-write-pipeline-w5-3.md，docs/meeting-progress-log.md，artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/。起訖 Source Hash 一致。只新增報告與分析資料並追加 Meeting Log。
+13. **Pending**。R0、Cross、真 Core Timing Skew、Timeout、Rollback、Recovery、Synthesis、STA、Area、Fmax。完整 F2b NOT_MET。W5-3 停止待審。
+14. **Meeting 口頭摘要**。這次重播六份真 CPU Waveform，確認 Read-heavy 多出的 35 拍都在首筆 Startup。每組原本多一拍，若 R0 能讓雙核和下游同緣接受，理論上可從 619 回到 Single Core 的 584。最大的風險是 F1 會讀回下游握手，必須先切斷回授並保留完整授權。Dirty 的兩個跨 Burst 邊界都有舊 Write 正在完成，獨立改善只能省四拍。建議下一步先驗證 R0，保持 Write 保護與原有回覆規則，再用真 CPU 和 Fault Injection 決定是否採用。
+
+</details>
+
+[技術報告](ahb-dual-core-write-pipeline-w5-3.md) · [commands.log](../artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/commands.log) · [checkpoint](../artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/checkpoint) · [initial-status.txt](../artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/initial-status.txt) · [final-status.txt](../artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/final-status.txt) · [source-config-workload-manifest.json](../artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/source-config-workload-manifest.json) · [replay-baseline.csv](../artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/replay-baseline.csv) · [remaining-cost-breakdown.csv](../artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/remaining-cost-breakdown.csv) · [first-beat-edge-table.csv](../artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/first-beat-edge-table.csv) · [cross-burst-edge-table.csv](../artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/cross-burst-edge-table.csv) · [uart-edge-table.csv](../artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/uart-edge-table.csv) · [r0-eligibility.csv](../artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/r0-eligibility.csv) · [candidate-bursts.csv](../artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/candidate-bursts.csv) · [candidate-design.md](../artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/candidate-design.md) · [signal-dependency.md](../artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/signal-dependency.md) · [risk-matrix.csv](../artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/risk-matrix.csv) · [theoretical-performance.csv](../artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/theoretical-performance.csv) · [architecture.svg](../artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/architecture.svg) · [timing-diagram.svg](../artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/timing-diagram.svg) · [evidence-index.json](../artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/evidence-index.json) · [summary.json](../artifacts/ahb-lockstep-write-pipeline/w5-3-run-001/summary.json)
+
+
+## 2026-12-26｜W5-4 R0 Read Zero-Startup 與 WSL 中斷後恢復
+
+本次在原 Run 接續工作。已核對 Source、Config、Workload 與 Binary，保留 W5-3 及 W5-4 原始證據。中斷紀錄、補跑 RC、各階段 Checkpoint、分析工具修正與結果見下列連結。
+
+<details>
+<summary>完整 W5-4 指令</summary>
+
+# Step W5-4：R0 Read Zero-Startup 實作與安全驗證
+
+請全程使用繁體中文回覆，保留英文技術名詞、Signal、Module、Source code 與檔案路徑，遵守 AGENTS.md（若存在）。
+
+本次正式授權執行 W5-4，僅實作 R0 Read。
+
+不實作 Cross-Burst R1。
+不進入 W5-5。
+不進一步縮短 Write Startup。
+不執行 Synthesis、STA、Area、Fmax。
+不安裝 CAD Tools。
+不自行 Commit。
+
+## 1. 確認目前專題狀態
+
+先執行：
+
+git branch --show-current
+git status --short
+git log --oneline -6
+git diff --check
+
+預期 Branch：
+ahb-lockstep-step3
+
+預期 HEAD：
+f011d16e991a7e0cd1bad294f49f39f218a5eeb9
+
+RTL 基準為 1c503236c。
+f011d16e9 僅為 Python Runner 的 CI/Ruff 相容性修正。
+
+閱讀：
+- AGENTS.md（若存在）
+- docs/ahb-dual-core-write-pipeline-w5-0.md
+- docs/ahb-dual-core-write-pipeline-w5-1.md
+- docs/ahb-dual-core-write-pipeline-w5-2.md
+- docs/ahb-dual-core-write-pipeline-w5-3.md
+- docs/meeting-progress-log.md
+- W5-3 candidate-design.md
+- W5-3 signal-dependency.md
+- W5-3 risk-matrix.csv
+- W5-3 r0-eligibility.csv
+- W5-3 evidence-index.json
+- W5-2 Benchmark、Fault Matrix、Regression 與手動植錯工具
+
+保留 artifacts/、backups/、未追蹤檔案、原始 FST、測試紀錄與歷史證據。
+
+Git 由我自行管理，不得自行 add、commit、push、checkout、reset、clean 或 stash。
+
+## 2. W5-4 目標
+
+新增 R0 Read Zero-Startup Fast Path。
+
+在符合資格的 RAM INCR8 Read 中，使 A/B/M 在同一 Rising Edge 接受首筆 Address。
+
+新增預設 OFF 的：
+- ENABLE_READ_ZERO
+- CVW_READ_ZERO
+
+保留：
+- 原始 CPU 五級 Pipeline。
+- 原始 AHB Address Phase 與 Data Phase。
+- rv64gc BURST_EN=1。
+- 原始 Cache、IFU、LSU、EBU Arbitration。
+- Write Look-ahead。
+- Write Fast Response。
+- Read Fast Path。
+- R1 Read Startup。
+- T2 Write Startup。
+- W2 RAM Write 修正。
+
+R0 首版適用條件：
+
+- 64-bit RAM INCR8 Read。
+- HSIZE=3。
+- 完整且 64-byte 對齊的 Burst。
+- 首筆 NONSEQ。
+- A/B 同緣有效。
+- IFU/LSU Grant 合法且相符。
+- 完整 Address、Control、Sequence MATCH。
+- Ingress、Output、Context 處於合法空閒狀態。
+- 無舊 Owner、Pending Response、Outstanding Credit、Wait 或 Fault。
+- 下游確實可接受。
+
+不符合資格時安全回退，保留既有正常路徑。
+
+## 3. W5-4A：優先解決 F1 組合回授
+
+W5-3 已確認以下風險：
+
+authorized
+→ M valid
+→ down_accept
+→ events[8]
+→ cmd_ready
+→ authorized
+
+不得直接把現有 authorized 接到 M_HADDR/HTRANS。
+
+先重新確認最新 Guard、Burst Context/F1、Output、Ingress、Top 與 Uncore RTL。
+
+優先共用原本 F1 的完整合法性檢查，將功能合理分成：
+
+1. Pre-authorization：
+根據既有 State、Context、Credit、Live Payload 與完整 MATCH 決定是否允許新交易，不依賴當拍 downstream handshake 所形成的組合回授。
+
+2. Handshake / State Update：
+根據實際 A/B/M Acceptance 更新 Owner、Sequence、Context、Response Credit。
+
+必須確認：
+
+- 不省略任何既有 Authorization 檢查。
+- 不複製出行為不一致的兩套 F1。
+- EMPTY Ingress 的 HREADY 仍由原有狀態決定。
+- R0 Claim 不直接回授控制 A/B_HREADY。
+- 不存在 M Address 至當拍 M_HREADY/HRESP 的有效組合迴路。
+- 不產生 Double Acceptance 或 Owner 錯配。
+- 已知 Mismatch 優先封鎖新授權。
+- U 遇 Stall 時保持合法 M bundle。
+- 若 A/B 已接受、M 未接受，正確保存交易並回退。
+- U+1 遇 Stall 時保留合法 Owner 與 Credit。
+
+繪製修改前後 Signal Dependency Diagram，標示 RTL Module、Signal 與行號。
+
+若無法安全分離 F1 授權與實際握手更新，保存分析與 FAIL/Pending 證據，停止等待我的審查。
+
+不得為了達成 Zero-Startup 強制實作不安全的架構。
+
+## 4. W5-4B：R0 RTL 實作與 Timing
+
+最小修改範圍：
+
+- Guard
+- Burst Context / F1
+- Output
+- Top Parameter
+- Testbench
+- Runner
+
+若需要修改其他功能 RTL，先說明原因，停止等待審查。
+
+U 為 A/B 首筆 NONSEQ Address Acceptance 的 Rising Edge。
+
+預期 R0 Timing：
+
+U 之前：
+- 完整 Live Compare。
+- 完整 F1 Pre-authorization。
+- 選擇合法 M Address。
+
+U：
+- A/B/M 同緣接受首筆 Address。
+- 保存合法 Owner Q。
+- A/B 進入 WAIT_RESPONSE。
+- Output/F1 進入 DATA。
+- Context accepted=1、completed=0。
+- expected_addr=base+8。
+- pair_seq 只前進一次。
+
+U+1：
+- 首筆 Data Completion。
+- A/B 正確收到 Response。
+- 接受下一筆合法 SEQ。
+
+U+8：
+- 完成尾筆。
+
+零等待驗收目標：
+- Downstream latency = 8 cycles。
+- Core-facing latency = 8 cycles。
+- 每個 INCR8 有 7 次真正 Overlap。
+- 8 筆合法 Acceptance。
+- 8 筆 Completion。
+- A/B 各 8 次 Response。
+- Owner、Sequence、Credit 一一對應。
+
+ENABLE_READ_ZERO OFF 時必須維持 W5-2 行為。
+
+## 5. W5-4C：Directed Test
+
+使用 Verilator 執行 Build、Lint、Simulation 與 Assertions。
+
+涵蓋：
+
+- R0 Zero-wait INCR8。
+- U、U+1 與後續 Beat 的 Wait。
+- Wait 1、2、4 cycles。
+- A/B 雙向合法 Timing Skew。
+- Address、Control、Sequence Mismatch。
+- ERROR 兩拍協定。
+- Common Reset。
+- RAM 邊界。
+- 不合格 R0。
+- 舊 Owner、Credit、wait_seen。
+- Different Grant、HSIZE。
+- IDLE、BUSY、SINGLE、UART。
+- Saved Path Fallback。
+- 原有 Read、Write 功能。
+
+確認不存在：
+
+- UNOPTFLAT。
+- Driver Conflict。
+- Combinational Loop。
+- 未授權 M Acceptance。
+- 重複接受。
+- 過早 Response。
+- 錯誤或重複 RAM Write。
+- 未解釋的 Owner 或 Credit 錯配。
+
+不得關閉 Assertion、跳過 Comparator、強制 Fault Flag、偽造 MATCH 或放寬原有保護。
+
+## 6. W5-4D：真雙核心效能驗證
+
+重新執行真正 CV-Wally CPU，不得只對舊 FST 進行 Replay。
+
+使用與 W5-2 相同 Configuration、ELF、ROI、初始狀態與 RAM_LATENCY=0。
+
+比較三種模式：
+
+- Single
+- 111RT（R0 OFF）
+- 111RT + R0（可命名 111RTZ）
+
+基準：
+
+| Workload | Single | 111RT | R0 理論目標 |
+|---|---:|---:|---:|
+| Hello Wally | 11588 | 11646 | 11613 |
+| Read-heavy | 584 | 619 | 584 |
+| Dirty Writeback | 745 | 776 | 765 |
+
+以上 R0 目標均為 W5-3 理論估計，不能直接列為實測結果。
+
+量測：
+
+- Total Cycles。
+- Retired Instructions/core。
+- CPI。
+- Stall。
+- Guard Wait。
+- Read/Write Burst Latency。
+- Startup Latency。
+- Overlap。
+- Physical RAM WE。
+- UART polling 次數。
+
+核對 Controller Intent、首次有效 HTRANS、A/B/M Acceptance，避免把等待隱藏在有效 Request 出現之前。
+
+W5-3 共找到 79 個可能適用 R0 的原 R1 Read Burst：
+
+- Hello：33。
+- Read-heavy：35。
+- Dirty：11。
+
+若實測結果與理論不同，逐 Burst、Gap、Wait、Fallback 與 UART polling 說明原因。
+
+不得為了符合預估數字修改 Workload 或監測方式。
+
+Dirty Writeback 必須保留：
+
+- 8/10 Write Burst latency。
+- 56 次 Write Overlap。
+- 64 次正確 Physical RAM Write。
+- 正確 RAM 逐 Byte 比對。
+
+## 7. W5-4E：Fault Injection 與 Regression
+
+沿用 Verilator 與 W4/W5-2 真雙核心植錯介面。
+
+新增 R0 首筆 Read 的代表性 Native Core RTL / Boundary Fault Test，依實際支援的 Signal 驗證 Address、Control、Sequence 等 Mismatch 能在 M Acceptance 前被阻擋。
+
+重新執行 W4 的 52 個已命中案例，R0 ON/OFF 分開記錄。
+
+依最新 Owner、Address、Beat 重新定位注入時機，不直接套用歷史絕對 Cycle。
+
+必須保留：
+
+- 四個首筆 Write Raw Fault 零 WE。
+- 八個 Late Raw Fault 僅允許合法 Q 與 Prefix 寫入。
+- 未授權 Downstream Acceptance = 0。
+- 未授權或錯誤 Physical WE = 0。
+- 已授權合法交易正確完成及回覆。
+
+明確區分：
+
+- Requested。
+- Activated。
+- Propagated。
+- Detected。
+- Contained。
+- Not Exercised。
+
+執行 W1～W5-2 相關 Regression。
+
+保留手動植錯功能，提供實際可複製執行的 Verilator Build、No-Fault、Core A/B Fault、R0 Read Fault、Late Raw Fault 指令與 GTKWave 操作說明。
+
+Synthetic Timing Skew 不得宣稱為真 Core Timing Skew。
+
+未完成項目標示 Pending。
+
+## 8. 開發紀錄與證據保存
+
+新增：
+
+artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/
+
+若已存在，使用下一個尚未使用的編號。
+
+保存：
+- codex-prompt.md
+- codex-summary.md
+- commands.log
+- config-manifest.json
+- initial/final Git Status
+- Git Diff
+- Signal Dependency Diagram
+- Architecture Diagram
+- Timing Diagram
+- 原始 FST
+- 原始 CSV
+- 逐 Edge Table
+- Owner Ledger
+- Activation Ledger
+- Physical Write Ledger
+- performance-summary.csv
+- per-burst.csv
+- controller-intent.csv
+- test-matrix.csv
+- regression.csv
+- fault-config.md
+- Build/Lint/Simulation Logs
+- file-change-summary.md
+- evidence-index.json
+- summary.json
+
+新增：
+
+docs/ahb-dual-core-write-pipeline-w5-4.md
+
+追加：
+
+docs/meeting-progress-log.md
+
+保存完整 Codex 指令及回覆、修改原因、原始 FAIL 證據、Bug 與修正過程、實際測試結果與下一步。
+
+每完成一個子階段立即保存 Checkpoint，以免額度中斷造成進度遺失。
+
+## 9. 最終驗收
+
+必須以實際 Verilator Simulation 證明 R0 成功，不得宣稱理論分析為實作 PASS。
+
+若出現：
+- Combinational Loop。
+- 未授權 M Acceptance。
+- 錯誤或重複 WE。
+- 過早 Response。
+- Owner、Sequence、Credit 錯配。
+- 未解釋的效能差異。
+
+列為 FAIL，保存證據並停止等待審查。
+
+如無法安全完成 R0，維持 W5-2 為已驗證基準。
+
+完整 F2b 維持 NOT_MET。
+
+真 Core Timing Skew、Timeout、Rollback、Recovery、Synthesis、STA、Area、Fmax 維持 Pending。
+
+## 10. 最終回覆格式
+
+1. W5-4 結論與驗收範圍。
+2. Git 與基準。
+3. F1 前置授權與組合迴路解法。
+4. 修改的 RTL 與 Testbench。
+5. R0 架構圖及逐 Rising Edge Timing。
+6. Directed Test 與 Fallback。
+7. 三個真 CPU Workload 實測結果。
+8. Fault Injection 與手動植錯指令。
+9. Build、Lint、Simulation、Regression。
+10. Bug 與修正過程。
+11. Git Diff、紀錄與證據路徑。
+12. 尚未完成項目。
+13. 45～60 秒 Meeting 口頭摘要。
+
+完成 W5-4 後停止等待審查。
+
+不進入 W5-5。
+不實作 Cross-Burst。
+不執行 STA。
+不自行 Commit。
+不捏造測試結果。
+
+</details>
+
+<details>
+<summary>完整恢復指令</summary>
+
+# Step W5-4：WSL 異常中斷後恢復工作
+
+請全程使用繁體中文，保留英文技術名詞，遵循原本 W5-4 指令與驗收標準。
+
+本次授權接續中斷的 W5-4，不是重新開始。
+
+## 1. 中斷與恢復紀錄
+
+2026/12/26 執行 W5-4 期間，Windows C 槽僅剩約 3.4 GB，WSL 發生 Input/output error，導致 Codex 工作中斷。
+
+目前已完成：
+- WSL Shutdown。
+- ext4.vhdx 完整備份及 SHA-256 驗證。
+- Ubuntu 已移至 D:\WSL\Ubuntu-24.04。
+- 完整備份已保存在外接 SSD。
+- D 槽剩餘 236.17 GB。
+- Ubuntu、Git、Verilator、Codex 均可正常啟動。
+- 原本未提交的 W5-4 RTL、TB 與 artifacts 均保留。
+
+目前環境：
+- Repository：~/cvw
+- Branch：ahb-lockstep-step3
+- 原基準 HEAD：f011d16e9
+- Verilator：5.036
+- Codex CLI：0.179.0
+- 原有 Run：artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/
+
+## 2. 恢復前檢查
+
+先確認：
+- Git Status、HEAD、Git Diff。
+- 原有 W5-4 Codex 工作紀錄。
+- 既有 Checkpoint、commands.log、Build Log。
+- 已完成、未完成及可能因 I/O Error 損毀的測試產物。
+- 原始 FST、CSV、Ledger 是否完整且可讀。
+- RTL 與 TB 是否符合中斷前的設計進度。
+- 是否仍有殘留的 Simulation 或 Build Process。
+
+不得假設中斷前所有測試均已成功。
+
+## 3. 接續原本 W5-4
+
+沿用原本 W5-4 R0 Read 的架構、修改限制與完整驗收標準。
+
+優先利用已驗證且完整的既有證據。
+
+只補跑：
+- 中斷時尚未完成的測試。
+- 無法證明完整性的測試。
+- 因環境異常而失敗的測試。
+- 最終 RTL 與既有測試 Binary 不一致的測試。
+- 原 W5-4 驗收標準尚未覆蓋的項目。
+
+不得因已有 Log 或 Waveform 檔案就直接判定 PASS。
+
+保留原始失敗與中斷證據。
+需要重新 Build 或測試時，使用新的子目錄保存結果，不覆寫原始產物。
+
+## 4. 儲存空間管理
+
+執行大型 Build 或 Regression 前後檢查：
+
+df -h /
+df -h /mnt/d
+
+注意 WSL 虛擬磁碟可用容量不等於 Windows D 槽實際可用容量。
+
+若 D 槽剩餘空間低於 30 GB，停止啟動新的大型測試，保存進度並回報。
+
+不自行刪除 artifacts、backups、FST 或歷史測試資料。
+
+不重複產生不必要的大型 Build 產物。
+
+每個子階段完成後立即保存 Checkpoint。
+
+## 5. 開發紀錄
+
+在原本 W5-4 Run 中新增 recovery-log.md，記錄：
+- 中斷原因。
+- WSL 恢復狀態。
+- 中斷前完成的工作。
+- 檔案完整性檢查。
+- 補跑的測試與原因。
+- 實際執行結果與 Return Code。
+- Git Diff 與最終驗證結果。
+
+完成 W5-4 後，更新技術報告、Meeting Progress Log、Evidence Index 與 Summary。
+
+## 6. 限制
+
+不自行 Commit、Push、Reset、Clean 或 Stash。
+不進入 W5-5。
+不新增其他效能優化。
+不實作 Cross-Burst R1。
+不執行 STA、Synthesis、Area 或 Fmax。
+不放寬原本 W5-4 驗收標準。
+
+確認現有進度後，直接接續未完成的 W5-4 工作。
+完成後依照原本要求格式回報，停止等待審查。
+
+</details>
+
+<details>
+<summary>Codex 回覆與審查摘要</summary>
+
+# W5-4 審查摘要
+
+1. **結論**。R0 在已測範圍 PASS。79 個合格 RAM Read INCR8 全部達到 Startup 0、8/8 cycles、7 次 Overlap。W5-4 接續原 Run，真 CPU 結果來自本輪實際 Simulation，恢復後完成獨立 Replay。
+2. **Git**。ahb-lockstep-step3，HEAD f011d16e991a7e0cd1bad294f49f39f218a5eeb9，RTL 基準 1c503236c。381 個 Manifest Hash、25 個 Workload 檔案與三個 CPU Binary 一致。git diff --check 通過。
+3. **F1**。direct_authorized 由完整 start_match、direct_ready 和共用 reasons 產生。events[8] 檢查握手，前置授權不讀下游當拍事件。EMPTY HREADY 由 Ingress State 決定，Uncore 使用已取樣 Select 與 RAM readyreg。
+4. **修改**。Guard、Burst Context/F1、Output、Top、Testbench、Monitor 與 Replay。ENABLE_READ_ZERO、CVW_READ_ZERO 預設 OFF。恢復期間保留現有 RTL 與 TB。
+5. **Timing**。Dirty LSU Owner 8，C22 450 ps A/B/M 同緣接受，C23 回覆與 SEQ 1，C23–29 共 7 次 Overlap，C30 530 ps 尾筆。C31 完成 8/8，雙 Credit 清除。
+6. **Directed**。七組 745 案通過。涵蓋 Wait、雙向 Synthetic Skew、ERROR、Reset、Grant、Sequence、邊界及 Fallback。U Stall 保存 Request，U+1 Stall 保留 Owner。
+7. **真 CPU**。Single、111RT、111RTZ 依序為 Hello 11588/11646/11625，Read-heavy 584/619/584，Dirty 745/776/765。Hello 多一次 polling，增加 7 cycles 交易與 5 cycles 間隔。Dirty 保留 8/10、56 WW、64 WE、20,480 bytes 一致。
+8. **Fault**。W4 OFF/ON 各 52 命中，另各 8 個首筆 Read Fault 通過。首筆 Raw 四案零 WE，Late Raw 八案僅合法 Q 與 Prefix。Transaction 512 未命中。手動指令在 fault-config.md。
+9. **Regression**。Verilator 5.036，--timing --assert。W1 四模式、W2 三組各 135 案/140 Epoch、W3、W4、W5-1、W5-2、3I-1、F1、3B–3E、F3a 通過。無 UNOPTFLAT 或 Driver Conflict。
+10. **修正**。原 Runner 的路徑、Reset 觸發、Write Pipeline 參數與 Late Raw Replay 已修正。WSL 中斷後重建 zerooff-final、3B 和 F3a，重新驗證 3C–3E。748 份原始非空 FST 可解碼。恢復工具的 import、動態函式與缺失 Result 問題已修正。
+11. **紀錄**。docs/ahb-dual-core-write-pipeline-w5-4.md、docs/meeting-progress-log.md、artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/。原始紀錄與 recovery-001 分開保存。D 槽 237→236 GiB。Git 未 Commit。
+12. **Pending**。真 Core Timing Skew、Timeout、Rollback、Recovery、hierarchical Grant 工具相容性、Synthesis、STA、Area、Fmax。完整 F2b NOT_MET。W5-4 停止待審。
+13. **Meeting 口頭摘要**。W5-4 讓雙核和共用 Bus 在同一個 Rising Edge 接受首筆 Read。79 個合格 Burst 全部達到零 Startup，下一拍回覆，保留七次 Overlap。Read-heavy 回到 Single Core 的 584 cycles，Dirty 降到 765，仍有 64 次正確 RAM Write。Hello 省了 21 拍，因為 UART 多輪詢一次。兩組 W4 各 52 個命中案都通過，首筆 Raw Fault 零寫入。WSL 中斷後已重播原始 Waveform，補跑損毀的測試。真 Core Skew 和完整 F2b 仍待驗證。
+
+</details>
+
+[技術報告](ahb-dual-core-write-pipeline-w5-4.md) · [recovery-log.md](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/recovery-log.md) · [recovery-001/commands.log](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/recovery-001/commands.log) · [recovery-001/checkpoint](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/recovery-001/checkpoint) · [recovery-001/inventory.csv](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/recovery-001/inventory.csv) · [commands.log](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/commands.log) · [initial-status.txt](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/initial-status.txt) · [final-status.txt](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/final-status.txt) · [final.diff](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/final.diff) · [file-change-summary.md](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/file-change-summary.md) · [config-manifest.json](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/config-manifest.json) · [architecture.svg](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/architecture.svg) · [signal-dependency.svg](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/signal-dependency.svg) · [timing-diagram.svg](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/timing-diagram.svg) · [recovery-001/r0-edge-table.csv](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/recovery-001/r0-edge-table.csv) · [first-beat-edge-table.csv](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/first-beat-edge-table.csv) · [controller-intent.csv](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/controller-intent.csv) · [owner-ledger.csv](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/owner-ledger.csv) · [response-ledger.csv](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/response-ledger.csv) · [physical-write-ledger.csv](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/physical-write-ledger.csv) · [performance-summary.csv](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/performance-summary.csv) · [per-burst.csv](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/per-burst.csv) · [activation-ledger.csv](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/activation-ledger.csv) · [test-matrix-recovered.csv](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/test-matrix-recovered.csv) · [regression.csv](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/regression.csv) · [fault-config.md](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/fault-config.md) · [evidence-index.json](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/evidence-index.json) · [summary.json](../artifacts/ahb-lockstep-write-pipeline/w5-4-run-001/summary.json)

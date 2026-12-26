@@ -2,7 +2,7 @@
 // Full Guard AHB driver and edge trace for independent owner replay.
 module read_pipeline_tb;
   parameter integer AW=56,DW=64,SW=DW/8;
-  parameter bit T2=0, R1=0, R1_TESTS=0;
+  parameter bit ZERO=0, T2=0, R1=0, R1_TESTS=0;
   parameter bit PIPE=1, WRITE_FAST=0;
   parameter bit BOUNDARY_TESTS=0, WRITE_TESTS=0;
   localparam logic [31:0] WAIT_SEED=32'h73b1_a840;
@@ -47,7 +47,7 @@ module read_pipeline_tb;
     assign preview[j]={T2 && write_tests_active && wr[j] && trans[j]==3,plan[j][upstream_index[j]].data,
                        plan[j][upstream_index[j]].strb};
   end
-  ahb_lockstep_guard #(.ENABLE_WRITE_START(T2),.ENABLE_WRITE_PIPELINE(T2),.ENABLE_READ_START(R1),.ADDR_WIDTH(AW),.DATA_WIDTH(DW),.STRB_WIDTH(SW),.SEQ_WIDTH(8),.ENABLE_INCR8(1),
+  ahb_lockstep_guard #(.ENABLE_WRITE_START(T2),.ENABLE_WRITE_PIPELINE(T2),.ENABLE_READ_ZERO(ZERO),.ENABLE_READ_START(R1),.ADDR_WIDTH(AW),.DATA_WIDTH(DW),.STRB_WIDTH(SW),.SEQ_WIDTH(8),.ENABLE_INCR8(1),
     .ENABLE_READ_PIPELINE(PIPE),.ENABLE_WRITE_FAST_RESPONSE(WRITE_FAST),.RAM_BASE(BASE),.RAM_MASK(AW'(32'h07ff_ffff))) dut(
     .A_grant(grant[0]), .B_grant(grant[1]),
     .A_WritePreview(preview[0]), .B_WritePreview(preview[1]),
@@ -144,10 +144,10 @@ module read_pipeline_tb;
         dut.A_capturing_data,dut.B_capturing_data,dut.grant_a_q,dut.grant_b_q,
         dut.output_backend.start_ready);
     if(R1_TESTS)
-      $fdisplay(start_fd,"%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d",
+      $fdisplay(start_fd,"%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d",
         cycle,dut.start_claim,dut.start_check,dut.start_reason,grant[0],grant[1],
         dut.a_next_seq,dut.b_next_seq,dut.a_req_seq,dut.b_req_seq,
-        dut.A_rsp_ready,dut.B_rsp_ready,dut.output_backend.wait_seen);
+        dut.A_rsp_ready,dut.B_rsp_ready,dut.output_backend.wait_seen,dut.direct_authorized);
     cycle++;
   end
 
@@ -218,7 +218,7 @@ module read_pipeline_tb;
           {candidate.addr,candidate.wr,candidate.size,candidate.burst,candidate.prot,candidate.trans,candidate.lock};
       end
       #1;
-      if(address_wait>0 && !address_stalled && address_phase && !data_phase) begin
+      if(address_wait>0 && !address_stalled && (ZERO && (scenario.substr(0,11)=="zero_blocked" || scenario=="address_wait") ? step==0 : address_phase && !data_phase)) begin
         address_stalled=1;
         stall_left=address_wait;
       end
@@ -226,7 +226,7 @@ module read_pipeline_tb;
       if(stall_left>0) stall_left--;
       #1;
       case(reset_phase)
-        1: resetting=address_phase;
+        1: resetting=ZERO && R1 && scenario=="reset_address" ? step==0 : address_phase;
         2: resetting=data_phase;
         3: resetting=response_pending;
         4: resetting=dut.fast_accept;
@@ -239,7 +239,7 @@ module read_pipeline_tb;
         // Observe the in-flight event at a falling edge before cancellation.
         $display("RESET_CASE %s phase=%0d time=%0t",scenario,reset_phase,$time);
         // Reset after the next observed handshake for the overlap case.
-        if(reset_phase==4 || reset_phase==7) begin @(posedge HCLK); #1; end
+        if(reset_phase==4 || reset_phase==7 || (ZERO && R1 && reset_phase==1 && scenario=="reset_address")) begin @(posedge HCLK); #1; end
         HRESETn=0;
         repeat(2) @(negedge HCLK);
         assert(!pending[0] && !pending[1] && !address_phase && !data_phase && !response_pending)
@@ -367,6 +367,15 @@ module read_pipeline_tb;
   endtask
 
   task automatic run_start_tests;
+    if(ZERO) begin
+      for(int n=1;n<=4;n*=2) begin
+        begin_case($sformatf("zero_blocked_%0d",n));add_burst(0,BASE,0);
+        run_case(8,0,0,-1,0,0,n);
+      end
+      begin_case("zero_bad_grant");add_burst(0,BASE,0);
+      grant_override[0]=1;grant_override[1]=1;
+      run_case(8,0,0,-1,0);
+    end
     begin_case("ifu");add_burst(0,BASE,0);
     for(int i=0;i<8;i++) for(int j=0;j<2;j++) plan[j][i].prot=2;
     run_case(8,0,0,-1,0);
@@ -494,7 +503,7 @@ module read_pipeline_tb;
     end
     if(R1_TESTS) begin
       start_fd=$fopen("start.csv","w");
-      $fdisplay(start_fd,"cycle,start,check,reason,ag,bg,an,bn,aq,bq,credit_a,credit_b,wait_seen");
+      $fdisplay(start_fd,"cycle,start,check,reason,ag,bg,an,bn,aq,bq,credit_a,credit_b,wait_seen,direct");
     end
     trace_fd=$fopen("read-pipeline.csv","w");
     assert(trace_fd!=0) else $fatal;

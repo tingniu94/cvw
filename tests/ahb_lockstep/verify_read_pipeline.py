@@ -150,12 +150,18 @@ def replay_case(name, rows, memory, write_fast=False):
                 assert addr >> 10 == (addr + (8 << size) - 1) >> 10
                 burst_left = 7
             expected_addr = addr + (1 << size) if burst_left else None
-            tag = 'next' if flag(row, 'fast') else 'owner'
+            direct = row.get('direct') == '1'
+            tag = 'next' if flag(row, 'fast') or direct else 'owner'
             assert int(row[tag]) == ordinal
             if flag(row, 'fast'):
                 assert complete and flag(row, 'match') and flag(row, 'release')
                 assert not write and a['accept'] == b['accept'] == authorizations[ordinal] == cycle
                 assert data_index + 1 == ordinal
+            elif direct:
+                assert not complete and not write and trans == 2 and size == 3 and burst == 5
+                assert addr % 64 == 0 and 0x80000000 <= addr <= 0x87ffffc0
+                assert a['accept'] == b['accept'] == authorizations[ordinal] == cycle
+                assert flag(row, 'registered_match') and not flag(row, 'pair')
             else:
                 assert authorizations[ordinal] < cycle
             data_owner = {'ordinal': ordinal, 'pins': master, 'authorize': authorizations[ordinal], 'accept': cycle}
@@ -193,7 +199,7 @@ def replay_case(name, rows, memory, write_fast=False):
             assert any(int(r['gate'], 16) & 1 for r in rows)
     else:
         auth, addr, data, delivered = {
-            'reset_address': (1, 0, 0, 0), 'reset_data': (1, 1, 0, 0),
+            'reset_address': (1, int(any(r.get('direct') == '1' for r in rows)), 0, 0), 'reset_data': (1, 1, 0, 0),
             'reset_response': (1, 1, 1, 0), 'reset_overlap': (2, 2, 1, 1),
             **WRITE_RESET,
         }[name]
